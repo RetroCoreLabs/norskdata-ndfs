@@ -112,6 +112,20 @@ ndfs_error_t ndfs_mb_parse(const uint8_t *page_data, ndfs_master_block_t *out)
                               ? NDFS_CHECKSUM_VALID
                               : NDFS_CHECKSUM_INVALID;
 
+    /* Eight identical words with a failing or zero sum: an area nobody wrote (a floppy). */
+    if (out->checksum_state == NDFS_CHECKSUM_INVALID || out->ext_checksum == 0) {
+        bool all_same = true;
+        size_t i;
+        for (i = 2; i < 16; i += 2) {
+            if (page_data[ext + i] != page_data[ext] || page_data[ext + i + 1] != page_data[ext + 1]) {
+                all_same = false;
+                break;
+            }
+        }
+        if (all_same)
+            out->checksum_state = NDFS_CHECKSUM_NOT_USED;
+    }
+
     /* Detect FLOMON */
     out->has_flomon = detect_flomon(page_data);
 

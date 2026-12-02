@@ -129,6 +129,42 @@ static int test_null_args(void)
     return 0;
 }
 
+/* A floppy writes only the directory entry at the end of page 0; the rest keeps the formatter
+ * fill (0x40 or 0xF6 on the ND floppy images examined 2026-12-02). Eight identical Extended Info
+ * words are an area nobody wrote, not a bad checksum. */
+static int test_unwritten_ext_area_is_not_used(void)
+{
+    static const uint8_t fills[3] = {0x40, 0xF6, 0x00};
+    uint8_t page[NDFS_PAGE_SIZE];
+    ndfs_master_block_t mb;
+    size_t f;
+
+    for (f = 0; f < 3; f++) {
+        make_page0(page, "FLOPPY", 508, 510, 306, 1);
+        memset(page, fills[f], NDFS_MASTER_BLOCK_OFFSET);
+        TEST_ASSERT_OK(ndfs_mb_parse(page, &mb));
+        TEST_ASSERT_EQUAL(NDFS_CHECKSUM_NOT_USED, mb.checksum_state);
+        TEST_ASSERT(!mb.ext_valid);
+    }
+    return 0;
+}
+
+/* A block that WAS written but whose sum is wrong stays invalid. */
+static int test_written_ext_area_with_wrong_sum_is_invalid(void)
+{
+    uint8_t page[NDFS_PAGE_SIZE];
+    ndfs_master_block_t mb;
+
+    make_page0(page, "PACK-ONE", 508, 510, 306, 1);
+    ndfs_write_u16be(page, NDFS_EXTENDED_INFO_OFFSET, 0x00B7);      /* right sum is 0x10B7 */
+    ndfs_write_u16be(page, NDFS_EXTENDED_INFO_OFFSET + 8, 0x8000);  /* flag word */
+    ndfs_write_u16be(page, NDFS_EXTENDED_INFO_OFFSET + 10, 0x0066); /* system number */
+    ndfs_write_u16be(page, NDFS_EXTENDED_INFO_OFFSET + 14, 0x9051); /* pages low */
+    TEST_ASSERT_OK(ndfs_mb_parse(page, &mb));
+    TEST_ASSERT_EQUAL(NDFS_CHECKSUM_INVALID, mb.checksum_state);
+    return 0;
+}
+
 void run_master_block_tests(void)
 {
     TEST_SUITE_BEGIN("MasterBlock Tests");
@@ -136,4 +172,6 @@ void run_master_block_tests(void)
     RUN_TEST(test_is_valid);
     RUN_TEST(test_write_roundtrip);
     RUN_TEST(test_null_args);
+    RUN_TEST(test_unwritten_ext_area_is_not_used);
+    RUN_TEST(test_written_ext_area_with_wrong_sum_is_invalid);
 }

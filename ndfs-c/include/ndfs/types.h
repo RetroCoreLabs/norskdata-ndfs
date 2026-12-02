@@ -184,10 +184,16 @@ typedef enum {
  * NOTE: there is deliberately NO "valid low byte only" state. The SINTRAN kernel writes
  * and compares the FULL 16-bit checksum (writer WXDIR 37702B, validator CHDSI 37763B);
  * accepting a low-byte-only match was a reader-side heuristic that SINTRAN never
- * produces. See ndfs_mb_ext_checksum(). */
+ * produces. See ndfs_mb_ext_checksum(). *
+ * NDFS_CHECKSUM_NOT_USED: the eight Extended Info words were never written - all hold the
+ * same word (formatter fill, 0x40 or 0xF6 on the ND floppy images examined 2026-12-02, or
+ * zero). A floppy writes only the directory entry at the end of page 0. SINTRAN refuses
+ * this area as it refuses a wrong sum, so it is never used, but nothing is damaged. This is
+ * not a tolerance state: nothing it covers is accepted. Same rule as RetroIO 19f5698. */
 typedef enum {
-    NDFS_CHECKSUM_VALID   = 0,
-    NDFS_CHECKSUM_INVALID = 1
+    NDFS_CHECKSUM_VALID    = 0,
+    NDFS_CHECKSUM_INVALID  = 1,
+    NDFS_CHECKSUM_NOT_USED = 2
 } ndfs_checksum_validation_t;
 
 /** File type flags (bit field). */

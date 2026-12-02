@@ -35,6 +35,7 @@ static const char *checksum_str(ndfs_checksum_validation_t c)
     switch (c) {
     case NDFS_CHECKSUM_VALID:   return "Valid";
     case NDFS_CHECKSUM_INVALID: return "Invalid";
+    case NDFS_CHECKSUM_NOT_USED: return "Not used (never written)";
     default:                    return "Unknown";
     }
 }

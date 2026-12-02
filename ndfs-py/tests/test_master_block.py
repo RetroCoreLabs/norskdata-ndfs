@@ -174,3 +174,25 @@ class TestMasterBlockFixtures:
         assert mb.user_file_pointer.is_valid() is True
         assert mb.bit_file_pointer is not None
         assert mb.bit_file_pointer.is_valid() is True
+
+
+# A floppy writes only the directory entry at the end of page 0; the rest keeps the formatter
+# fill (0x40 or 0xF6 on the ND floppy images examined 2026-12-02). Eight identical Extended Info
+# words are an area nobody wrote, not a bad checksum.
+@pytest.mark.parametrize("fill", [0x40, 0xF6, 0x00])
+def test_unwritten_ext_area_is_not_used(fill):
+    page = build_page0("FLOPPY", 508, 510, 306, 1)
+    page[0:MASTER_BLOCK_OFFSET] = bytes([fill]) * MASTER_BLOCK_OFFSET
+    mb = MasterBlock.from_bytes(bytes(page))
+    assert mb.checksum_state == ChecksumValidation.NotUsed
+    assert not mb.ext_valid
+
+
+def test_written_ext_area_with_wrong_sum_is_invalid():
+    page = build_page0("PACK-ONE", 508, 510, 306, 1)
+    write_uint16_be(page, 0x07D0, 0x00B7)       # right sum is 0x10B7
+    write_uint16_be(page, 0x07D0 + 8, 0x8000)   # flag word
+    write_uint16_be(page, 0x07D0 + 10, 0x0066)  # system number
+    write_uint16_be(page, 0x07D0 + 14, 0x9051)  # pages low
+    mb = MasterBlock.from_bytes(bytes(page))
+    assert mb.checksum_state == ChecksumValidation.Invalid

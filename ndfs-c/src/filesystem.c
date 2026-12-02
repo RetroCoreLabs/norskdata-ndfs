@@ -4261,8 +4261,9 @@ static ndfs_error_t fsck_analyze(const struct ndfs_filesystem *fs, bool verbose,
         master_ok = false;
     }
     /* A wrong Extended Info Block checksum loses no data (SINTRAN rebuilds it on enter).
-     * Only reported when the block is there: a floppy has none (all words zero), and a
-     * FLOMON boot area is no Extended Info Block. */
+     * Only reported when the block is there: a floppy never writes one (formatter fill or
+     * zeros, NDFS_CHECKSUM_NOT_USED, which this test does not match), and a FLOMON boot area
+     * is no Extended Info Block. */
     if (!mb->has_flomon && mb->checksum_state == NDFS_CHECKSUM_INVALID &&
         (mb->ext_checksum || mb->ext_reserved1 || mb->ext_reserved2 || mb->ext_reserved3 ||
          mb->ext_flag_word || mb->ext_last_system_number || mb->ext_pages_available)) {

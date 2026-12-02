@@ -160,6 +160,12 @@ class MasterBlock:
             else ChecksumValidation.Invalid
         )
 
+        # Eight identical words with a failing or zero sum: an area nobody wrote (a floppy).
+        if mb.checksum_state == ChecksumValidation.Invalid or mb.ext_checksum == 0:
+            area = page_data[ext:ext + 16]
+            if all(area[i:i + 2] == area[0:2] for i in range(2, 16, 2)):
+                mb.checksum_state = ChecksumValidation.NotUsed
+
         # Detect FLOMON
         mb.has_flomon = MasterBlock._detect_flomon(page_data)
 

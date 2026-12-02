@@ -136,6 +136,18 @@ export class MasterBlock {
     mb.checksumState =
       mb.extChecksum === calculated ? ChecksumValidation.Valid : ChecksumValidation.Invalid;
 
+    // Eight identical words with a failing or zero sum: an area nobody wrote (a floppy).
+    if (mb.checksumState === ChecksumValidation.Invalid || mb.extChecksum === 0) {
+      let allSame = true;
+      for (let i = 2; i < 16; i += 2) {
+        if (pageData[ext + i] !== pageData[ext] || pageData[ext + i + 1] !== pageData[ext + 1]) {
+          allSame = false;
+          break;
+        }
+      }
+      if (allSame) mb.checksumState = ChecksumValidation.NotUsed;
+    }
+
     // Detect FLOMON: all extended fields are zero (floppy)
     // FLOMON signature: address(2) + count(2) + checksum(2) all zero in boot area
     // Simplified: check if the first 6 bytes after boot offset look like FLOMON

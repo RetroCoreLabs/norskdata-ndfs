@@ -181,3 +181,29 @@ describe('MasterBlock', () => {
     });
   });
 });
+
+
+// A floppy writes only the directory entry at the end of page 0; the rest keeps the formatter
+// fill (0x40 or 0xF6 on the ND floppy images examined 2026-12-02). Eight identical Extended Info
+// words are an area nobody wrote, not a bad checksum.
+describe('MasterBlock unwritten Extended Info area', () => {
+  for (const fill of [0x40, 0xf6, 0x00]) {
+    it(`fill 0x${fill.toString(16)} is NotUsed`, () => {
+      const page = buildPage0('FLOPPY', 508, 510, 306, 1);
+      page.fill(fill, 0, MASTER_BLOCK_OFFSET);
+      const mb = MasterBlock.fromBytes(page);
+      expect(mb.checksumState).toBe(ChecksumValidation.NotUsed);
+      expect(mb.extValid).toBe(false);
+    });
+  }
+
+  it('a written block with a wrong sum stays Invalid', () => {
+    const page = buildPage0('PACK-ONE', 508, 510, 306, 1);
+    writeUint16BE(page, 0x07d0, 0x00b7); // right sum is 0x10B7
+    writeUint16BE(page, 0x07d0 + 8, 0x8000); // flag word
+    writeUint16BE(page, 0x07d0 + 10, 0x0066); // system number
+    writeUint16BE(page, 0x07d0 + 14, 0x9051); // pages low
+    const mb = MasterBlock.fromBytes(page);
+    expect(mb.checksumState).toBe(ChecksumValidation.Invalid);
+  });
+});
