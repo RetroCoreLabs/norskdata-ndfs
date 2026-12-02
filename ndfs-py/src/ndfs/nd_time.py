@@ -24,30 +24,40 @@ ND_EPOCH: int = 1950
 # Last year the 6-bit year field holds.
 ND_MAX_YEAR: int = 2013
 
+# Years in the 6-bit year field.
+ND_YEAR_COUNT: int = 64
+
+# A host date is this many years back in SINTRAN, and never before the first year.
+ND_YEARS_BACK: int = 30
+ND_FIRST_HOST_YEAR: int = 1982
+
 
 def fit_nd_range(dt: datetime) -> datetime:
-    """Move a date into the years an ND timestamp can hold (1950-2013).
+    """The SINTRAN date of a host date.
 
-    The year field has 6 bits, so today's date does not fit. Rule chosen by
-    Ronny Hansen on 2026-11-07: a date before 1950 becomes the same day in
-    1950; a date after 2013 keeps its day, month and time and moves back 30
-    years, again until it fits (2026-11-07 becomes 1996-11-07, 2050 becomes
-    1990). 29 February becomes 28 February when the new year has no
-    29 February. A date already in range is returned unchanged.
+    The year field has 6 bits, so today's date does not fit. The rule
+    (2026-12-02, the same in ndmonlib, nd100x and RetroIO): 30 years back,
+    fixed, so 2026-11-07 is 1996-11-07. 29 February becomes 28 February when
+    the new year has no 29 February. A host date before 2012 would fall before
+    1982 and becomes 1 January 1982, 00:00:00. The year field runs to 2013
+    (host 2043) and then round, as SINTRAN's does: 2014 is stored as 1950.
+    Every date is moved, also one that would fit as it is; a date already in
+    SINTRAN's form must not be given to this function.
     """
-    year = dt.year
-    if year < ND_EPOCH:
-        year = ND_EPOCH
-    while year > ND_MAX_YEAR:
-        year -= 30
+    year = dt.year - ND_YEARS_BACK
+    if year < ND_FIRST_HOST_YEAR:
+        return dt.replace(year=ND_FIRST_HOST_YEAR, month=1, day=1,
+                          hour=0, minute=0, second=0, microsecond=0)
     day = dt.day
     if dt.month == 2 and day == 29 and not calendar.isleap(year):
         day = 28
+    while year > ND_MAX_YEAR:
+        year -= ND_YEAR_COUNT
     return dt.replace(year=year, day=day)
 
 
 def nd_time_now() -> int:
-    """The host's local time now, moved into range with fit_nd_range and
+    """The host's local time now, made a SINTRAN date with fit_nd_range and
     packed. This is what the writers stamp on a file they create or write."""
     return date_to_nd_time(fit_nd_range(datetime.now()))
 

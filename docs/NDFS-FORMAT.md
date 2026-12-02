@@ -709,6 +709,8 @@ XAT files use simple JSON with `ndfs.*` prefixed keys:
 | `ndfs.date_created` | integer | Creation date (ND timestamp, see ND Timestamp Format) |
 | `ndfs.last_read_date` | integer | Last read date (ND timestamp) |
 | `ndfs.last_write_date` | integer | Last write date (ND timestamp) |
+| `ndfs.host_created` | integer | Optional. The host's own time of creation, Unix seconds, written by ndmonlib. Kept in a sidecar; an object entry has no place for it |
+| `ndfs.host_written` | integer | Optional. The host's own time of the last write SINTRAN knows about, Unix seconds. Kept as above |
 
 ### Filename Convention
 

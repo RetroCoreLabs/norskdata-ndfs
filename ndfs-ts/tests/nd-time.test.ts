@@ -80,22 +80,21 @@ describe('ND timestamp', () => {
   });
 });
 
-// Ronny's rule (2026-11-07): before 1950 -> 1950; after 2013 -> back 30 years until it fits.
-// Month and time never change; 29 February becomes 28 February in a year without one.
+// The rule of 2026-12-02: 30 years back, fixed; before 1982 -> 1 January 1982, 00.00.00; the 6-bit
+// year runs round after 2013, as SINTRAN's does. 29 February becomes 28 February.
 describe('fitNdRange', () => {
   const cases: Array<[number, number, number, number, number]> = [
     // given year, month, day -> wanted year, day
-    [2026, 11, 7, 1996, 7], // today
-    [2014, 1, 1, 1984, 1], // first year that does not fit
-    [2043, 12, 31, 2013, 31], // still one step
-    [2044, 1, 1, 1984, 1], // two steps
-    [2013, 12, 31, 2013, 31], // in range: unchanged
-    [1950, 1, 1, 1950, 1],
-    [1949, 6, 15, 1950, 15], // too old
-    [1800, 3, 2, 1950, 2],
+    [2026, 11, 7, 1996, 7],
+    [2014, 1, 1, 1984, 1],
+    [2013, 12, 31, 1983, 31], // moved too: no range is left alone
+    [2012, 1, 1, 1982, 1], // the first that is not before 1982
+    [2031, 1, 1, 2001, 1], // on past 2000
+    [2043, 12, 31, 2013, 31], // the last year that fits
+    [2044, 1, 1, 1950, 1], // 2014 is 1950
+    [2050, 6, 15, 1956, 15],
     [2028, 2, 29, 1998, 28], // 1998 has no 29 February
-    [2044, 2, 29, 1984, 29], // 1984 has one
-    [1948, 2, 29, 1950, 28],
+    [2044, 2, 29, 1950, 28],
   ];
   for (let i = 0; i < cases.length; i++) {
     const [y, m, d, wantY, wantD] = cases[i];
@@ -107,6 +106,19 @@ describe('fitNdRange', () => {
       expect(got.getHours()).toBe(13);
       expect(got.getMinutes()).toBe(45);
       expect(got.getSeconds()).toBe(30);
+    });
+  }
+
+  const early: Array<[number, number, number]> = [
+    [2011, 12, 31],
+    [1996, 5, 3],
+    [1800, 3, 2],
+  ];
+  for (let i = 0; i < early.length; i++) {
+    const [y, m, d] = early[i];
+    it(`makes ${y}-${m}-${d} 1 January 1982, 00.00.00`, () => {
+      const got = fitNdRange(new Date(y, m - 1, d, 13, 45, 30));
+      expect(got.getTime()).toBe(new Date(1982, 0, 1).getTime());
     });
   }
 

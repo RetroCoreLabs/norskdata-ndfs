@@ -135,38 +135,52 @@ static int test_format_not_set(void)
     return 0;
 }
 
-/* Fit one date and check the year and day it lands on; month and time never change. */
+/* Fit one date and check the date it lands on; hour is the wanted hour (the time is kept,
+ * except for a date before 1982, which is 1 January 1982, 00.00.00). */
 static int fit_case(unsigned year, unsigned month, unsigned day,
-                    unsigned want_year, unsigned want_day)
+                    unsigned want_year, unsigned want_month, unsigned want_day)
 {
     ndfs_calendar_t cal = { 0 };
+    bool first = want_year == 1982 && want_month == 1 && want_day == 1;
     cal.year = year; cal.month = month; cal.day = day;
     cal.hour = 13; cal.minute = 45; cal.second = 30;
     ndfs_calendar_fit_nd_range(&cal);
     TEST_ASSERT_EQUAL(want_year, cal.year);
-    TEST_ASSERT_EQUAL(month, cal.month);
+    TEST_ASSERT_EQUAL(want_month, cal.month);
     TEST_ASSERT_EQUAL(want_day, cal.day);
-    TEST_ASSERT_EQUAL(13, cal.hour);
-    TEST_ASSERT_EQUAL(45, cal.minute);
-    TEST_ASSERT_EQUAL(30, cal.second);
+    if (first && year < 2012)
+    {
+        TEST_ASSERT_EQUAL(0, cal.hour);
+        TEST_ASSERT_EQUAL(0, cal.minute);
+        TEST_ASSERT_EQUAL(0, cal.second);
+    }
+    else
+    {
+        TEST_ASSERT_EQUAL(13, cal.hour);
+        TEST_ASSERT_EQUAL(45, cal.minute);
+        TEST_ASSERT_EQUAL(30, cal.second);
+    }
     return 0;
 }
 
-/* Ronny's rule (2026-11-07): before 1950 -> 1950; after 2013 -> back 30 years until it fits. */
+/* The rule of 2026-12-02: 30 years back, fixed; before 1982 -> 1 January 1982; the 6-bit year
+ * runs round after 2013, as SINTRAN's does. */
 static int test_fit_nd_range(void)
 {
-    TEST_ASSERT_EQUAL(0, fit_case(2026, 11, 7, 1996, 7));   /* today -> 1996-11-07 */
-    TEST_ASSERT_EQUAL(0, fit_case(2014, 1, 1, 1984, 1));    /* first year that does not fit */
-    TEST_ASSERT_EQUAL(0, fit_case(2043, 12, 31, 2013, 31)); /* still one step */
-    TEST_ASSERT_EQUAL(0, fit_case(2044, 1, 1, 1984, 1));    /* two steps */
-    TEST_ASSERT_EQUAL(0, fit_case(2013, 12, 31, 2013, 31)); /* in range: unchanged */
-    TEST_ASSERT_EQUAL(0, fit_case(1950, 1, 1, 1950, 1));
-    TEST_ASSERT_EQUAL(0, fit_case(1949, 6, 15, 1950, 15));  /* too old */
-    TEST_ASSERT_EQUAL(0, fit_case(1800, 3, 2, 1950, 2));
-    TEST_ASSERT_EQUAL(0, fit_case(2028, 2, 29, 1998, 28));  /* 1998 has no 29 February */
-    TEST_ASSERT_EQUAL(0, fit_case(2044, 2, 29, 1984, 29));  /* 1984 has one */
-    TEST_ASSERT_EQUAL(0, fit_case(1948, 2, 29, 1950, 28));
-    ndfs_calendar_fit_nd_range(NULL);                       /* must not crash */
+    TEST_ASSERT_EQUAL(0, fit_case(2026, 11, 7, 1996, 11, 7));
+    TEST_ASSERT_EQUAL(0, fit_case(2014, 1, 1, 1984, 1, 1));
+    TEST_ASSERT_EQUAL(0, fit_case(2013, 12, 31, 1983, 12, 31)); /* moved too: no range is left alone */
+    TEST_ASSERT_EQUAL(0, fit_case(2012, 1, 1, 1982, 1, 1));     /* the first that is not before 1982 */
+    TEST_ASSERT_EQUAL(0, fit_case(2011, 12, 31, 1982, 1, 1));
+    TEST_ASSERT_EQUAL(0, fit_case(1996, 5, 3, 1982, 1, 1));
+    TEST_ASSERT_EQUAL(0, fit_case(1800, 3, 2, 1982, 1, 1));
+    TEST_ASSERT_EQUAL(0, fit_case(2031, 1, 1, 2001, 1, 1));     /* on past 2000 */
+    TEST_ASSERT_EQUAL(0, fit_case(2043, 12, 31, 2013, 12, 31)); /* the last year that fits */
+    TEST_ASSERT_EQUAL(0, fit_case(2044, 1, 1, 1950, 1, 1));     /* 2014 is 1950 */
+    TEST_ASSERT_EQUAL(0, fit_case(2050, 6, 15, 1956, 6, 15));
+    TEST_ASSERT_EQUAL(0, fit_case(2028, 2, 29, 1998, 2, 28));   /* 1998 has no 29 February */
+    TEST_ASSERT_EQUAL(0, fit_case(2044, 2, 29, 1950, 2, 28));
+    ndfs_calendar_fit_nd_range(NULL);                           /* must not crash */
     return 0;
 }
 

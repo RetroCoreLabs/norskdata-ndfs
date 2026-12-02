@@ -281,7 +281,7 @@ Without `-p`, text files will have high-bit characters. With `-p`, they become c
 
 NDFS files carry metadata that has no equivalent on modern filesystems: 3-tier access permissions, file type flags, ND-100 timestamps, user ownership, and file type codes. When you extract a file to Windows or Linux, all of this is lost. If you copy the file back later, it arrives as a plain DATA file with default permissions.
 
-The `--xat` flag solves this. On extract, it creates a companion `.xat` JSON file alongside each data file containing all the NDFS metadata. On copy-in, it reads the `.xat` file and restores the metadata.
+The `--xat` flag solves this. On extract, it creates a companion `.xat` JSON file alongside each data file containing all the NDFS metadata. On copy-in, it reads the `.xat` file and restores the three dates (created, last read, last written); the other keys are not applied.
 
 ```
 $ ndtool -x --xat disk.ndfs
@@ -307,7 +307,7 @@ The `.xat` file contains:
 }
 ```
 
-When copying back in with `--xat`, the metadata is restored:
+When copying back in with `--xat`, the three dates are restored:
 
 ```
 $ ndtool --xat --put README.TEXT SYSTEM/README:TEXT disk.ndfs

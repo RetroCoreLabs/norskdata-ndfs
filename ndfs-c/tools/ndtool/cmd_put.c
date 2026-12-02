@@ -92,6 +92,12 @@ static int put_one_file(ndtool_ctx_t *ctx, const char *local_path,
     }
 
     ctx->modified = true;
+
+    /* The file's own dates, from the .xat file beside it. */
+    if (ctx->use_xat && ndtool_apply_xat(ctx, local_path, ndfs_path) != 0) {
+        return -1;
+    }
+
     if (ctx->verbose) {
         printf("  copied %s -> %s (%zu bytes)\n", local_path, ndfs_path, data_size);
     }

@@ -55,6 +55,15 @@ export const XAT_KEYS = {
  */
 export const XAT_KEY_HOLES = 'ndfs.holes';
 
+/**
+ * The host's own times of the file, Unix seconds. ndmonlib writes them beside the
+ * SINTRAN dates. An ObjectEntry has no place for them; a sidecar that has them
+ * keeps them through deserializeXat and serializeXat. Not part of XAT_KEYS, for
+ * the same reason as XAT_KEY_HOLES.
+ */
+export const XAT_KEY_HOST_CREATED = 'ndfs.host_created';
+export const XAT_KEY_HOST_WRITTEN = 'ndfs.host_written';
+
 /** XAT property bag: string-keyed record of primitives. */
 export type XatProperties = Record<string, string | number | boolean | number[]>;
 

@@ -19,27 +19,36 @@ const ND_EPOCH = 1950;
 /** Last year the 6-bit year field holds. */
 const ND_MAX_YEAR = 2013;
 
+/** Years in the 6-bit year field. */
+const ND_YEAR_COUNT = 64;
+
+/** A host date is this many years back in SINTRAN, and never before the first year. */
+const ND_YEARS_BACK = 30;
+const ND_FIRST_HOST_YEAR = 1982;
+
 function isLeapYear(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }
 
 /**
- * Move a date into the years an ND timestamp can hold (1950-2013).
+ * The SINTRAN date of a host date.
  *
- * The year field has 6 bits, so today's date does not fit. Rule chosen by
- * Ronny Hansen on 2026-11-07: a date before 1950 becomes the same day in 1950;
- * a date after 2013 keeps its day, month and time and moves back 30 years,
- * again until it fits (2026-11-07 becomes 1996-11-07, 2050 becomes 1990).
- * 29 February becomes 28 February when the new year has no 29 February.
- * A date already in range comes back unchanged. Local time, as dateToNdTime
- * reads it. Returns a new Date; the argument is not changed.
+ * The year field has 6 bits, so today's date does not fit. The rule
+ * (2026-12-02, the same in ndmonlib, nd100x and RetroIO): 30 years back, fixed,
+ * so 2026-11-07 is 1996-11-07. 29 February becomes 28 February when the new
+ * year has no 29 February. A host date before 2012 would fall before 1982 and
+ * becomes 1 January 1982, 00:00:00. The year field runs to 2013 (host 2043)
+ * and then round, as SINTRAN's does: 2014 is stored as 1950.
+ * Every date is moved, also one that would fit as it is; a date already in
+ * SINTRAN's form must not be given to this function. Local time, as
+ * dateToNdTime reads it. Returns a new Date; the argument is not changed.
  */
 export function fitNdRange(date: Date): Date {
-  let year = date.getFullYear();
-  if (year < ND_EPOCH) year = ND_EPOCH;
-  while (year > ND_MAX_YEAR) year -= 30;
+  let year = date.getFullYear() - ND_YEARS_BACK;
+  if (year < ND_FIRST_HOST_YEAR) return new Date(ND_FIRST_HOST_YEAR, 0, 1);
   let day = date.getDate();
   if (date.getMonth() === 1 && day === 29 && !isLeapYear(year)) day = 28;
+  while (year > ND_MAX_YEAR) year -= ND_YEAR_COUNT;
   return new Date(
     year,
     date.getMonth(),
@@ -51,7 +60,7 @@ export function fitNdRange(date: Date): Date {
 }
 
 /**
- * The host's local time now, moved into range with fitNdRange and packed.
+ * The host's local time now, made a SINTRAN date with fitNdRange and packed.
  * This is what the writers stamp on a file they create or write.
  */
 export function ndTimeNow(): number {

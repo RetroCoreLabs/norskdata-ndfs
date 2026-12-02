@@ -50,6 +50,12 @@ XAT_LAST_WRITE_DATE = "ndfs.last_write_date"
 # of genuine zeros read back identically, but they are not the same thing on disk.
 XAT_HOLES = "ndfs.holes"
 
+# The host's own times of the file, Unix seconds. ndmonlib writes them beside the
+# SINTRAN dates. An object entry has no place for them; a sidecar that has them
+# keeps them through deserialize_xat and serialize_xat.
+XAT_HOST_CREATED = "ndfs.host_created"
+XAT_HOST_WRITTEN = "ndfs.host_written"
+
 ALL_XAT_KEYS = [
     XAT_OBJECT_NAME,
     XAT_TYPE,
@@ -75,6 +81,8 @@ ALL_XAT_KEYS = [
 # entry alone.
 OPTIONAL_XAT_KEYS = [
     XAT_HOLES,
+    XAT_HOST_CREATED,
+    XAT_HOST_WRITTEN,
 ]
 
 XAT_EXTENSION = ".xat"

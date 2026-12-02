@@ -57,20 +57,21 @@ bool ndfs_nd_time_to_calendar(uint32_t raw, ndfs_calendar_t *out);
 uint32_t ndfs_calendar_to_nd_time(const ndfs_calendar_t *cal);
 
 /**
- * Move a calendar date into the years an ND timestamp can hold (1950-2013).
+ * The SINTRAN date of a host date.
  *
- * The year field has 6 bits, so today's date does not fit. Rule chosen by
- * Ronny Hansen on 2026-11-07: a date before 1950 becomes the same day in 1950;
- * a date after 2013 keeps its day, month and time and moves back 30 years,
- * again until it fits (2026-11-07 becomes 1996-11-07, 2050 becomes 1990).
- * 29 February becomes 28 February when the new year has no 29 February.
- * A date already in range is left alone.
- * @param cal  The date to adjust in place. Ignored if NULL.
+ * The year field has 6 bits, so today's date does not fit. The rule (2026-12-02, the same in
+ * ndmonlib, nd100x and RetroIO): 30 years back, fixed, so 2026-11-07 is 1996-11-07. 29 February
+ * becomes 28 February when the new year has no 29 February. A host date before 2012 would fall
+ * before 1982 and becomes 1 January 1982, 00:00:00. The year field runs to 2013 (host 2043) and
+ * then round, as SINTRAN's does: 2014 is stored as 1950.
+ * Every date is moved, also one that would fit as it is; a date already in SINTRAN's form (from a
+ * sidecar or an image) must not be given to this function.
+ * @param cal  The host date, adjusted in place. Ignored if NULL.
  */
 void ndfs_calendar_fit_nd_range(ndfs_calendar_t *cal);
 
 /**
- * The host's local time now, moved into range with
+ * The host's local time now, made a SINTRAN date with
  * ndfs_calendar_fit_nd_range() and packed. This is what the writers stamp on
  * a file they create or write.
  * @return the packed value; 0 only if the host clock cannot be read.

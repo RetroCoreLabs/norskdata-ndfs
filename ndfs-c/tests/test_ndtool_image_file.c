@@ -126,6 +126,61 @@ static int test_dry_run_writes_nothing(void)
     return 0;
 }
 
+#define XAT_LOCAL_TMP "test_ndtool_xat_tmp.TEXT"
+
+static int write_text(const char *path, const char *text)
+{
+    return ndtool_write_local_file(path, (const uint8_t *)text, strlen(text));
+}
+
+/* --put --xat: the three dates come from the .xat file; a date it does not have stays. */
+static int test_apply_xat_dates(void)
+{
+    ndtool_ctx_t ctx;
+    ndfs_xat_properties_t p;
+    uint32_t created;
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.fs = make_image();
+    TEST_ASSERT_NOT_NULL(ctx.fs);
+    TEST_ASSERT_OK(ndfs_add_user(ctx.fs, "ALICE", 10));
+    TEST_ASSERT_OK(ndfs_write_file(ctx.fs, "ALICE/A:TEXT", (const uint8_t *)"abc", 3));
+    TEST_ASSERT_OK(ndfs_get_file_properties(ctx.fs, "ALICE/A:TEXT", &p));
+    created = p.date_created;
+    TEST_ASSERT(created != 0);
+
+    /* no .xat file */
+    remove(XAT_LOCAL_TMP ".xat");
+    TEST_ASSERT_EQUAL(0, ndtool_apply_xat(&ctx, XAT_LOCAL_TMP, "ALICE/A:TEXT"));
+    TEST_ASSERT_OK(ndfs_get_file_properties(ctx.fs, "ALICE/A:TEXT", &p));
+    TEST_ASSERT_EQUAL_UINT(created, p.date_created);
+
+    /* one date of three, beside keys the tool does not know */
+    TEST_ASSERT_EQUAL(0, write_text(XAT_LOCAL_TMP ".xat",
+        "{\n\t\"ndfs.host_created\":\t1796209893,\n\t\"other\": 1,\n"
+        "\t\"ndfs.last_read_date\":\t3108412133\n}"));
+    TEST_ASSERT_EQUAL(0, ndtool_apply_xat(&ctx, XAT_LOCAL_TMP, "ALICE/A:TEXT"));
+    TEST_ASSERT_OK(ndfs_get_file_properties(ctx.fs, "ALICE/A:TEXT", &p));
+    TEST_ASSERT_EQUAL_UINT(created, p.date_created);
+    TEST_ASSERT_EQUAL_UINT(3108412133u, p.last_read_date);
+
+    /* all three */
+    TEST_ASSERT_EQUAL(0, write_text(XAT_LOCAL_TMP ".xat",
+        "{ \"ndfs.date_created\": 3108412132, \"ndfs.last_read_date\": 3108412134,"
+        " \"ndfs.last_write_date\": 3108412135 }"));
+    TEST_ASSERT_EQUAL(0, ndtool_apply_xat(&ctx, XAT_LOCAL_TMP, "ALICE/A:TEXT"));
+    TEST_ASSERT_OK(ndfs_get_file_properties(ctx.fs, "ALICE/A:TEXT", &p));
+    TEST_ASSERT_EQUAL_UINT(3108412132u, p.date_created);
+    TEST_ASSERT_EQUAL_UINT(3108412134u, p.last_read_date);
+    TEST_ASSERT_EQUAL_UINT(3108412135u, p.last_write_date);
+
+    TEST_ASSERT(ndtool_apply_xat(&ctx, XAT_LOCAL_TMP, "ALICE/NONE:TEXT") != 0);
+
+    remove(XAT_LOCAL_TMP ".xat");
+    ndfs_close(ctx.fs);
+    return 0;
+}
+
 void run_ndtool_image_file_tests(void)
 {
     TEST_SUITE_BEGIN("ndtool Image File Tests");
@@ -133,4 +188,5 @@ void run_ndtool_image_file_tests(void)
     RUN_TEST(test_save_writes_outside_shell);
     RUN_TEST(test_shell_writes_only_on_save);
     RUN_TEST(test_dry_run_writes_nothing);
+    RUN_TEST(test_apply_xat_dates);
 }

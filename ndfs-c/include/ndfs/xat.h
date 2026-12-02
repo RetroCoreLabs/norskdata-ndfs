@@ -75,6 +75,14 @@ typedef struct {
     uint16_t hole_run_count;      /**< runs actually present in hole_runs      */
     uint8_t  hole_runs_valid;     /**< 1 when the hole list was determined      */
     uint8_t  hole_runs_truncated; /**< 1 when more runs existed than fit        */
+
+    /* The host's own times of the file, Unix seconds: ndfs.host_created and
+     * ndfs.host_written. ndmonlib writes them beside the SINTRAN dates. An object
+     * entry has no place for them; a sidecar that has them keeps them. */
+    int64_t  host_created;
+    int64_t  host_written;
+    uint8_t  host_created_valid;  /**< 1 when the sidecar has ndfs.host_created */
+    uint8_t  host_written_valid;  /**< 1 when the sidecar has ndfs.host_written */
 } ndfs_xat_properties_t;
 
 /** XAT file extension. */

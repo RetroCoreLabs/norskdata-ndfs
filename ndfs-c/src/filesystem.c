@@ -3630,6 +3630,24 @@ ndfs_error_t ndfs_set_file_access(ndfs_filesystem_t *fs, const char *path,
     return commit_writes(fs, write_object_page(fs, fs->objects[idx].object_index));
 }
 
+ndfs_error_t ndfs_set_file_dates(ndfs_filesystem_t *fs, const char *path,
+                                 uint32_t created, uint32_t read, uint32_t written)
+{
+    int idx;
+
+    if (!fs || !path) return NDFS_ERR_NULL_PTR;
+    if (fs->read_only) return NDFS_ERR_READ_ONLY;
+
+    idx = find_object(fs, path);
+    if (idx < 0) return NDFS_ERR_NOT_FOUND;
+
+    if (created) fs->objects[idx].date_created = created;
+    if (read)    fs->objects[idx].last_read_date = read;
+    if (written) fs->objects[idx].last_write_date = written;
+    /* A date change touches only this file's object entry. */
+    return commit_writes(fs, write_object_page(fs, fs->objects[idx].object_index));
+}
+
 ndfs_error_t ndfs_get_metadata(const ndfs_filesystem_t *fs, const char *path,
                                ndfs_file_entry_t *out_entry)
 {

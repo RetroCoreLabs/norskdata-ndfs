@@ -2,6 +2,29 @@
 
 All notable changes to the NDFS libraries (`ndfs-c`, `ndfs-py`, `ndfs-ts`, `ndtool`).
 
+## Unreleased - 2026-12-02
+
+### Changed - the date rule of new files (all three ports and ndtool)
+
+* A host date is 30 years back, fixed, in SINTRAN: 2026 is 1996, also for a date from 2013 or
+  earlier. A date that would fall before 1982 is 1 January 1982, 00:00:00. 29 February is the 28th
+  in a year without one. The 6-bit year runs round after 2013 (host 2043), as SINTRAN's does: 2014
+  is stored as 1950. The same rule as ndmonlib, nd100x and RetroIO. It replaces the rule of
+  2026-11-07 below; host dates of 2014 to 2043 get the same date from both. Same function names.
+
+### Fixed - `ndtool --put --xat` restores the three dates (C, ndtool)
+
+* The `.xat` file was never read by `--put`: the created and last-write dates were the moment of
+  the copy. Now the three dates come from it; a date it does not have stays the moment of the copy.
+  New C function `ndfs_set_file_dates`. Python and TypeScript already did it in
+  `write_file_with_properties` / `writeFileWithProperties`. The other keys are still not applied by
+  ndtool.
+
+### Added - the host times in a sidecar are kept (all three ports)
+
+* `ndfs.host_created` and `ndfs.host_written` (Unix seconds, written by ndmonlib) stay through
+  deserialize and serialize. An object entry has no place for them.
+
 ## Unreleased - 2026-11-07
 
 ### Added - fsck repairs empty files that an older writer stored as 1 byte (C, ndtool)

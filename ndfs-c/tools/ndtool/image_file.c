@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* ── Helper: read local file ──────────────────────────────────────── */
 
@@ -111,4 +112,43 @@ int ndtool_write_image(ndtool_ctx_t *ctx)
     ndfs_free_data(buf);
     if (ret == 0) ctx->shell_unsaved = false;
     return ret;
+}
+
+/* ── The .xat file of a host file that was put in ─────────────────── */
+
+int ndtool_apply_xat(ndtool_ctx_t *ctx, const char *local_path, const char *ndfs_path)
+{
+    char xat_path[1024];
+    uint8_t *raw;
+    size_t size = 0;
+    char *json;
+    ndfs_xat_properties_t xat;
+    ndfs_error_t err;
+
+    ndfs_xat_filename(local_path, xat_path, sizeof(xat_path));
+    raw = ndtool_read_local_file(xat_path, &size);
+    if (!raw) return 0;   /* no side file: the file keeps the dates of the copy */
+
+    json = (char *)malloc(size + 1);
+    if (!json) {
+        free(raw);
+        fprintf(stderr, "Error: out of memory reading '%s'\n", xat_path);
+        return -1;
+    }
+    memcpy(json, raw, size);
+    json[size] = '\0';
+    free(raw);
+
+    err = ndfs_xat_deserialize(json, &xat);
+    free(json);
+    if (err == NDFS_OK) {
+        err = ndfs_set_file_dates(ctx->fs, ndfs_path, xat.date_created,
+                                  xat.last_read_date, xat.last_write_date);
+    }
+    if (err != NDFS_OK) {
+        fprintf(stderr, "Error setting the dates of '%s' from '%s': %s\n",
+                ndfs_path, xat_path, ndfs_strerror(err));
+        return -1;
+    }
+    return 0;
 }

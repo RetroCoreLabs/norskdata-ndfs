@@ -79,6 +79,30 @@ static int find_json_int(const char *json, const char *key, uint32_t *out_val)
     return (endptr != pos) ? 1 : 0;
 }
 
+/**
+ * Find a JSON whole number that needs 64 bits (a Unix time) for a given key.
+ * Returns 1 if found, 0 if not found.
+ */
+static int find_json_int64(const char *json, const char *key, int64_t *out_val)
+{
+    char search[128];
+    const char *pos;
+    char *endptr;
+
+    snprintf(search, sizeof(search), "\"%s\"", key);
+    pos = strstr(json, search);
+    if (!pos) return 0;
+
+    pos += strlen(search);
+    while (*pos && (*pos == ' ' || *pos == '\t' || *pos == ':')) pos++;
+
+    /* Skip optional quotes around numbers */
+    if (*pos == '"') pos++;
+
+    *out_val = (int64_t)strtoll(pos, &endptr, 10);
+    return (endptr != pos) ? 1 : 0;
+}
+
 /* ---- Public API ---- */
 
 ndfs_error_t ndfs_xat_from_object(const ndfs_object_entry_t *entry,
@@ -204,6 +228,20 @@ ndfs_error_t ndfs_xat_serialize(const ndfs_xat_properties_t *xat,
         return NDFS_ERR_INVALID_ARG;
     }
 
+    /* The host times, only when the sidecar they came from had them. */
+    if (xat->host_created_valid) {
+        int n = snprintf(buf + len, cap - (size_t)len,
+                         ",\n  \"ndfs.host_created\": %lld", (long long)xat->host_created);
+        if (n < 0) { free(buf); return NDFS_ERR_INVALID_ARG; }
+        len += n;
+    }
+    if (xat->host_written_valid) {
+        int n = snprintf(buf + len, cap - (size_t)len,
+                         ",\n  \"ndfs.host_written\": %lld", (long long)xat->host_written);
+        if (n < 0) { free(buf); return NDFS_ERR_INVALID_ARG; }
+        len += n;
+    }
+
     /* Append the hole list, expanding the runs into the flat form the other
      * implementations use. Omitted entirely when the holes were not determined,
      * so a missing key means "not checked" and an empty array means "none". */
@@ -316,6 +354,11 @@ ndfs_error_t ndfs_xat_deserialize(const char *json,
         out->last_read_date = (uint32_t)val;
     if (find_json_int(json, "ndfs.last_write_date", &val))
         out->last_write_date = (uint32_t)val;
+
+    if (find_json_int64(json, "ndfs.host_created", &out->host_created))
+        out->host_created_valid = 1;
+    if (find_json_int64(json, "ndfs.host_written", &out->host_written))
+        out->host_written_valid = 1;
 
     return NDFS_OK;
 }

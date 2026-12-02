@@ -366,3 +366,13 @@ class TestXatDeviceAndVersion:
         assert entry.device_number == 42  # restored
         assert entry.next_version == 999  # NOT changed
         assert entry.prev_version == 888  # NOT changed
+
+
+def test_host_times_kept():
+    """The host times ndmonlib writes stay in a sidecar, and no entry gets them."""
+    from ndfs.xat import XAT_HOST_CREATED, XAT_HOST_WRITTEN
+    text = '{"ndfs.host_created": 1796209893, "ndfs.host_written": 4796209894}'
+    props = deserialize_xat(serialize_xat(deserialize_xat(text)))
+    assert props[XAT_HOST_CREATED] == 1796209893
+    assert props[XAT_HOST_WRITTEN] == 4796209894
+    assert XAT_HOST_CREATED not in object_entry_to_xat(ObjectEntry())

@@ -14,6 +14,8 @@ import {
   deserializeXat,
   getXatFileName,
   isXatFile,
+  XAT_KEY_HOST_CREATED,
+  XAT_KEY_HOST_WRITTEN,
 } from '../src/xat.js';
 
 /**
@@ -367,5 +369,13 @@ describe('XAT', () => {
       expect(entry.nextVersion).toBe(999);   // NOT changed
       expect(entry.prevVersion).toBe(888);   // NOT changed
     });
+  });
+
+  it('keeps the host times ndmonlib writes, and gives them to no entry', () => {
+    const text = '{"ndfs.host_created": 1796209893, "ndfs.host_written": 4796209894}';
+    const props = deserializeXat(serializeXat(deserializeXat(text)));
+    expect(props[XAT_KEY_HOST_CREATED]).toBe(1796209893);
+    expect(props[XAT_KEY_HOST_WRITTEN]).toBe(4796209894);
+    expect(XAT_KEY_HOST_CREATED in objectEntryToXat(new ObjectEntry())).toBe(false);
   });
 });

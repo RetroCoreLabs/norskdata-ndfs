@@ -586,6 +586,17 @@ ndfs_error_t ndfs_patch_file_region(ndfs_filesystem_t *fs, const char *path,
 ndfs_error_t ndfs_set_file_access(ndfs_filesystem_t *fs, const char *path,
                                   uint16_t access_bits);
 
+/**
+ * Set the three dates of a file (packed ND timestamps, see nd_time.h) and persist the change.
+ * A date of 0 ("not set") leaves the date the file has.
+ * @param path     File path "USER/NAME:TYPE".
+ * @param created  Creation date.
+ * @param read     Last opened for read.
+ * @param written  Last opened for write.
+ */
+ndfs_error_t ndfs_set_file_dates(ndfs_filesystem_t *fs, const char *path,
+                                 uint32_t created, uint32_t read, uint32_t written);
+
 /* ── Bitmap queries ──────────────────────────────────────────────── */
 
 bool ndfs_is_block_used(const ndfs_filesystem_t *fs, uint32_t block_id);

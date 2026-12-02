@@ -630,6 +630,26 @@ static int test_xat_holes_large_run_serializes_fully(void)
     return 0;
 }
 
+/* The host times ndmonlib writes: kept when the sidecar has them, left out when not. */
+static int test_host_times_kept(void)
+{
+    ndfs_xat_properties_t xat;
+    char *json = NULL;
+
+    TEST_ASSERT_OK(ndfs_xat_deserialize(
+        "{\n\t\"ndfs.host_created\":\t1796209893,\n\t\"ndfs.host_written\":\t4796209894\n}", &xat));
+    TEST_ASSERT_OK(ndfs_xat_serialize(&xat, &json));
+    TEST_ASSERT(strstr(json, "\"ndfs.host_created\": 1796209893,") != NULL);
+    TEST_ASSERT(strstr(json, "\"ndfs.host_written\": 4796209894") != NULL);
+    free(json);
+
+    TEST_ASSERT_OK(ndfs_xat_deserialize("{}", &xat));
+    TEST_ASSERT_OK(ndfs_xat_serialize(&xat, &json));
+    TEST_ASSERT(strstr(json, "ndfs.host_") == NULL);
+    free(json);
+    return 0;
+}
+
 void run_xat_tests(void)
 {
     TEST_SUITE_BEGIN("XAT Tests");
@@ -659,4 +679,5 @@ void run_xat_tests(void)
     RUN_TEST(test_xat_holes_serialize_flat_in_json);
     RUN_TEST(test_xat_holes_truncate_flag_when_too_many_runs);
     RUN_TEST(test_xat_holes_large_run_serializes_fully);
+    RUN_TEST(test_host_times_kept);
 }

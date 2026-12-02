@@ -80,25 +80,28 @@ class TestNdTimeRoundTrip:
 
 
 class TestFitNdRange:
-    """Ronny's rule (2026-11-07): before 1950 -> 1950; after 2013 -> back 30 years until it fits.
-    Month and time never change; 29 February becomes 28 February in a year without one."""
+    """The rule of 2026-12-02: 30 years back, fixed; before 1982 -> 1 January 1982, 00.00.00;
+    the 6-bit year runs round after 2013, as SINTRAN's does. 29 February -> the 28th."""
 
     @pytest.mark.parametrize("given, want", [
-        ((2026, 11, 7), (1996, 11, 7)),    # today
-        ((2014, 1, 1), (1984, 1, 1)),      # first year that does not fit
-        ((2043, 12, 31), (2013, 12, 31)),  # still one step
-        ((2044, 1, 1), (1984, 1, 1)),      # two steps
-        ((2013, 12, 31), (2013, 12, 31)),  # in range: unchanged
-        ((1950, 1, 1), (1950, 1, 1)),
-        ((1949, 6, 15), (1950, 6, 15)),    # too old
-        ((1800, 3, 2), (1950, 3, 2)),
-        ((2028, 2, 29), (1998, 2, 28)),    # 1998 has no 29 February
-        ((2044, 2, 29), (1984, 2, 29)),    # 1984 has one
-        ((1948, 2, 29), (1950, 2, 28)),
+        ((2026, 11, 7), (1996, 11, 7)),
+        ((2014, 1, 1), (1984, 1, 1)),
+        ((2013, 12, 31), (1983, 12, 31)),  # moved too: no range is left alone
+        ((2012, 1, 1), (1982, 1, 1)),  # the first that is not before 1982
+        ((2031, 1, 1), (2001, 1, 1)),  # on past 2000
+        ((2043, 12, 31), (2013, 12, 31)),  # the last year that fits
+        ((2044, 1, 1), (1950, 1, 1)),  # 2014 is 1950
+        ((2050, 6, 15), (1956, 6, 15)),
+        ((2028, 2, 29), (1998, 2, 28)),  # 1998 has no 29 February
+        ((2044, 2, 29), (1950, 2, 28)),
     ])
     def test_fit(self, given, want):
         got = fit_nd_range(datetime(*given, 13, 45, 30))
         assert got == datetime(*want, 13, 45, 30)
+
+    @pytest.mark.parametrize("given", [(2011, 12, 31), (1996, 5, 3), (1800, 3, 2)])
+    def test_before_1982(self, given):
+        assert fit_nd_range(datetime(*given, 13, 45, 30)) == datetime(1982, 1, 1)
 
     def test_now_is_in_range(self):
         raw = nd_time_now()

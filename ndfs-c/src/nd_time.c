@@ -14,6 +14,13 @@
 #define ND_EPOCH   1950u
 #define ND_MAX_YEAR 2013u
 
+/* Years in the 6-bit year field. */
+#define ND_YEAR_COUNT 64u
+
+/* A host date is this many years back in SINTRAN, and never before the first year. */
+#define ND_YEARS_BACK      30u
+#define ND_FIRST_HOST_YEAR 1982u
+
 bool ndfs_nd_time_to_calendar(uint32_t raw, ndfs_calendar_t *out)
 {
     unsigned year, month, day, hour, minute, second;
@@ -96,15 +103,26 @@ void ndfs_calendar_fit_nd_range(ndfs_calendar_t *cal)
     if (cal == NULL)
         return;
 
-    /* Rule chosen by Ronny Hansen, 2026-11-07: too old -> the same day in 1950; too new -> back
-     * 30 years at a time, keeping day, month and time, until the 6-bit year field holds it. */
-    if (cal->year < ND_EPOCH)
-        cal->year = ND_EPOCH;
-    while (cal->year > ND_MAX_YEAR)
-        cal->year -= 30u;
+    /* 30 years back, fixed; a date that would fall before 1982 is 1 January 1982 (the rule and
+     * its source are in nd_time.h). */
+    if (cal->year < ND_FIRST_HOST_YEAR + ND_YEARS_BACK)
+    {
+        cal->year = ND_FIRST_HOST_YEAR;
+        cal->month = 1u;
+        cal->day = 1u;
+        cal->hour = 0u;
+        cal->minute = 0u;
+        cal->second = 0u;
+        return;
+    }
+    cal->year -= ND_YEARS_BACK;
 
     if (cal->month == 2u && cal->day == 29u && !is_leap_year(cal->year))
         cal->day = 28u;
+
+    /* The 6-bit year runs round: 2014 is 1950. */
+    while (cal->year > ND_MAX_YEAR)
+        cal->year -= ND_YEAR_COUNT;
 }
 
 uint32_t ndfs_nd_time_now(void)

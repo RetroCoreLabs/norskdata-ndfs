@@ -59,6 +59,10 @@ void ndtool_to_ndfs_name(const char *host_name, char *out, size_t out_len);
 /* Helper: read entire local file into malloc'd buffer */
 uint8_t *ndtool_read_local_file(const char *path, size_t *out_size);
 
+/* Set the three dates of NDFS_PATH from LOCAL_PATH.xat, when there is one (--put --xat). A date
+ * the .xat file does not have stays the moment of the copy. Returns 0, or -1 on error. */
+int ndtool_apply_xat(ndtool_ctx_t *ctx, const char *local_path, const char *ndfs_path);
+
 /* Helper: write buffer to local file */
 int ndtool_write_local_file(const char *path, const uint8_t *data, size_t size);
 
