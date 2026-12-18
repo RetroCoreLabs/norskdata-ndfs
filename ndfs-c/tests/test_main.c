@@ -29,6 +29,7 @@ extern void run_sintran_segments_tests(void);
 extern void run_write_comprehensive_tests(void);
 extern void run_fsck_tests(void);
 extern void run_alloc_rules_tests(void);
+extern void run_open_file_tests(void);
 extern void run_contiguous_file_tests(void);
 extern void run_xat_tests(void);
 extern void run_xat_copy_tests(void);
@@ -72,6 +73,7 @@ int main(void)
     run_damaged_media_tests();
     run_user_row_tests();
     run_ndtool_image_file_tests();
+    run_open_file_tests();
 
     TEST_SUITE_REPORT();
 

@@ -771,6 +771,40 @@ ndfs_error_t ndfs_get_file_properties(const ndfs_filesystem_t *fs,
                                       const char *path,
                                       ndfs_xat_properties_t *out);
 
+/* ── Open files: read at any byte ─────────────────────────────────────
+ * SINTRAN reads and writes a file at any byte, not only whole. An open file
+ * keeps its place in the directory, so a host (sintranx, serving SINTRAN's
+ * file calls from a mounted image) reads only the pages it is asked for:
+ * contiguous files by page number, indexed files through their index block,
+ * sub-indexed files through the sub-index and index blocks. A page that is a
+ * hole (pointer 0) reads as zeros. Bytes past BYTES IN FILE are not read. */
+
+typedef struct ndfs_file ndfs_file_t;
+
+/**
+ * Open a file for reading at any byte.
+ * @param path  "USERNAME/FILENAME:TYPE" or "FILENAME:TYPE", as ndfs_read_file.
+ * @param out   Receives the handle; close it with ndfs_file_close().
+ * @return NDFS_OK, NDFS_ERR_NOT_FOUND, NDFS_ERR_NULL_PTR, NDFS_ERR_ALLOC, or
+ *         NDFS_ERR_CORRUPT when BYTES IN FILE is more than the file's pointer
+ *         type can hold.
+ */
+ndfs_error_t ndfs_file_open(ndfs_filesystem_t *fs, const char *path, ndfs_file_t **out);
+
+/** BYTES IN FILE of an open file. */
+uint32_t ndfs_file_size(const ndfs_file_t *f);
+
+/**
+ * Read up to len bytes from offset. *got receives the number read: less than
+ * len at the end of the file, 0 at or past it.
+ * @return NDFS_OK, NDFS_ERR_NULL_PTR, or NDFS_ERR_CORRUPT when an index or data
+ *         page cannot be read.
+ */
+ndfs_error_t ndfs_file_pread(ndfs_file_t *f, uint64_t offset, void *buf, size_t len, size_t *got);
+
+/** Close an open file (NULL is allowed). */
+void ndfs_file_close(ndfs_file_t *f);
+
 #ifdef __cplusplus
 }
 #endif

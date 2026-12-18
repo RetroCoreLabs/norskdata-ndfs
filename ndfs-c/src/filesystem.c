@@ -5293,3 +5293,103 @@ ndfs_error_t ndfs_write_disk_page(ndfs_filesystem_t *fs, uint32_t page, const ui
     memcpy(p, data, NDFS_PAGE_SIZE);
     return NDFS_OK;
 }
+
+
+/* ── Open files: read at any byte ────────────────────────────────── */
+
+struct ndfs_file {
+    ndfs_filesystem_t *fs;
+    size_t             object;  /* index in fs->objects */
+};
+
+ndfs_error_t ndfs_file_open(ndfs_filesystem_t *fs, const char *path, ndfs_file_t **out)
+{
+    int idx;
+    ndfs_file_t *f;
+
+    if (!fs || !path || !out) return NDFS_ERR_NULL_PTR;
+    *out = NULL;
+    idx = find_object(fs, path);
+    if (idx < 0) return NDFS_ERR_NOT_FOUND;
+    if ((uint64_t)fs->objects[idx].bytes_in_file > max_object_bytes(&fs->objects[idx])) return NDFS_ERR_CORRUPT;
+    f = (ndfs_file_t *)calloc(1, sizeof *f);
+    if (!f) return NDFS_ERR_ALLOC;
+    f->fs = fs;
+    f->object = (size_t)idx;
+    *out = f;
+    return NDFS_OK;
+}
+
+uint32_t ndfs_file_size(const ndfs_file_t *f)
+{
+    return f ? f->fs->objects[f->object].bytes_in_file : 0;
+}
+
+/* The disk page of logical page `page` of obj: 0 for a hole, -1 when an index
+ * page cannot be read. The same walk as read_object_data. */
+static int64_t file_page_block(const struct ndfs_filesystem *fs, const ndfs_object_entry_t *obj, uint32_t page)
+{
+    const uint8_t *index_page;
+    ndfs_block_pointer_t ptr;
+
+    if (!obj->file_pointer.block_id) return 0;
+    switch (obj->file_pointer.type) {
+        case NDFS_PTR_CONTIGUOUS:
+            return page < obj->pages_in_file ? (int64_t)obj->file_pointer.block_id + page : 0;
+        case NDFS_PTR_INDEXED:
+            if (page >= NDFS_MAX_OBJECT_FILE_PTRS) return 0;
+            index_page = read_page(fs, obj->file_pointer.block_id);
+            if (!index_page) return -1;
+            return ndfs_bp_from_bytes(index_page, (size_t)page * 4).block_id;
+        case NDFS_PTR_SUBINDEXED:
+            if (page / NDFS_MAX_OBJECT_FILE_PTRS >= NDFS_MAX_OBJECT_FILE_PTRS) return 0;
+            index_page = read_page(fs, obj->file_pointer.block_id);
+            if (!index_page) return -1;
+            ptr = ndfs_bp_from_bytes(index_page, (size_t)(page / NDFS_MAX_OBJECT_FILE_PTRS) * 4);
+            if (!ndfs_bp_is_valid(&ptr)) return 0;
+            index_page = read_page(fs, ptr.block_id);
+            if (!index_page) return -1;
+            return ndfs_bp_from_bytes(index_page, (size_t)(page % NDFS_MAX_OBJECT_FILE_PTRS) * 4).block_id;
+        default:
+            return 0;
+    }
+}
+
+ndfs_error_t ndfs_file_pread(ndfs_file_t *f, uint64_t offset, void *buf, size_t len, size_t *got)
+{
+    const ndfs_object_entry_t *obj;
+    uint8_t *dst = (uint8_t *)buf;
+    uint64_t end;
+    size_t done = 0;
+
+    if (!f || !got || (!buf && len)) return NDFS_ERR_NULL_PTR;
+    *got = 0;
+    obj = &f->fs->objects[f->object];
+    end = obj->bytes_in_file;
+    if (offset >= end) return NDFS_OK;
+    if (len > end - offset) len = (size_t)(end - offset);
+    while (done < len) {
+        const uint64_t at = offset + done;
+        const uint32_t page = (uint32_t)(at / NDFS_PAGE_SIZE);
+        const size_t in_page = (size_t)(at % NDFS_PAGE_SIZE);
+        size_t n = NDFS_PAGE_SIZE - in_page;
+        const int64_t block = file_page_block(f->fs, obj, page);
+        if (n > len - done) n = len - done;
+        if (block < 0) return NDFS_ERR_CORRUPT;
+        if (block == 0) {
+            memset(dst + done, 0, n);
+        } else {
+            const uint8_t *p = read_page(f->fs, (uint32_t)block);
+            if (!p) return NDFS_ERR_CORRUPT;
+            memcpy(dst + done, p + in_page, n);
+        }
+        done += n;
+        *got = done;
+    }
+    return NDFS_OK;
+}
+
+void ndfs_file_close(ndfs_file_t *f)
+{
+    free(f);
+}
