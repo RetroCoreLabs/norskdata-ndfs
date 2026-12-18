@@ -802,6 +802,33 @@ uint32_t ndfs_file_size(const ndfs_file_t *f);
  */
 ndfs_error_t ndfs_file_pread(ndfs_file_t *f, uint64_t offset, void *buf, size_t len, size_t *got);
 
+/**
+ * Write len bytes at offset into an open file, as SINTRAN writes a file at any
+ * byte. The pages already there are written in place. A page the write reaches
+ * that the file does not have yet (past its end, or a hole) gets a new disk page
+ * (and an index block first, for an empty file), charged to the owner, as
+ * ndfs_write_file allocates them. BYTES IN FILE grows to the end of the write
+ * when that is past it; the write date is set.
+ *
+ * Not built, and refused, never approximated:
+ * - a contiguous file past its reserved pages: NDFS_ERR_NO_SPACE (a contiguous
+ *   file never grows, as in ndfs_write_file);
+ * - an indexed file past page 511, which would have to become sub-indexed:
+ *   NDFS_ERR_OUT_OF_RANGE (how SINTRAN turns a growing file sub-indexed is not
+ *   measured).
+ * @return NDFS_OK, NDFS_ERR_NULL_PTR, NDFS_ERR_READ_ONLY, NDFS_ERR_NO_SPACE,
+ *         NDFS_ERR_OUT_OF_RANGE, NDFS_ERR_CORRUPT or NDFS_ERR_IO.
+ */
+ndfs_error_t ndfs_file_pwrite(ndfs_file_t *f, uint64_t offset, const void *buf, size_t len);
+
+/**
+ * Set BYTES IN FILE of an open file. Pages are neither given nor taken: a
+ * larger size reads as zeros where there is no page, and the pages past a
+ * smaller size stay the file's (what SINTRAN does with them is not measured).
+ * A contiguous file cannot be set past its reserved pages (NDFS_ERR_NO_SPACE).
+ */
+ndfs_error_t ndfs_file_set_size(ndfs_file_t *f, uint32_t size);
+
 /** Close an open file (NULL is allowed). */
 void ndfs_file_close(ndfs_file_t *f);
 

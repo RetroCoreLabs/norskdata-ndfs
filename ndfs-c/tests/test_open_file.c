@@ -11,6 +11,7 @@
 #include <ndfs/ndfs.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdbool.h>
 
 static ndfs_filesystem_t *new_image(void)
 {
@@ -111,6 +112,137 @@ static int test_missing_file(void)
     return 0;
 }
 
+/* ── Writes at any byte ─────────────────────────────────────────── */
+
+static int check_integrity(ndfs_filesystem_t *fs)
+{
+    bool ok = false;
+    return ndfs_verify_integrity(fs, &ok) == NDFS_OK && ok;
+}
+
+/* In place: the pages are there, nothing is allocated. */
+static int test_write_in_place(void)
+{
+    ndfs_filesystem_t *fs = new_image();
+    uint8_t *data = pattern(5000), *back = NULL;
+    const uint8_t patch[6] = {1, 2, 3, 4, 5, 6};
+    size_t n = 0;
+    uint32_t free_before = 0, free_after = 0;
+    ndfs_file_t *f = NULL;
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/W:DATA", data, 5000));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_before));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/W:DATA", &f));
+    TEST_ASSERT_OK(ndfs_file_pwrite(f, 2045, patch, sizeof patch)); /* across pages 0 and 1 */
+    ndfs_file_close(f);
+    memcpy(data + 2045, patch, sizeof patch);
+    TEST_ASSERT_OK(ndfs_read_file(fs, "SYSTEM/W:DATA", &back, &n));
+    TEST_ASSERT_EQUAL_UINT(5000, n);
+    TEST_ASSERT(memcmp(back, data, 5000) == 0);
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_after));
+    TEST_ASSERT_EQUAL_UINT(free_before, free_after);
+    TEST_ASSERT(check_integrity(fs));
+    ndfs_free_data(back);
+    free(data);
+    ndfs_close(fs);
+    return 0;
+}
+
+/* Growing: a write past the end gets a new page, charged to the owner; the gap reads as zeros. */
+static int test_write_grows(void)
+{
+    ndfs_filesystem_t *fs = new_image();
+    uint8_t *data = pattern(5000), *back = NULL, *want;
+    uint8_t tail[3000];
+    size_t n = 0, i;
+    uint32_t free_before = 0, free_after = 0;
+    ndfs_object_entry_t before, after;
+    ndfs_file_t *f = NULL;
+    TEST_ASSERT_NOT_NULL(fs);
+    for (i = 0; i < sizeof tail; i++) tail[i] = (uint8_t)(0xA0 + i % 17);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/G:DATA", data, 5000));   /* pages 0-2 */
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "G:DATA", "SYSTEM", &before));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_before));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/G:DATA", &f));
+    TEST_ASSERT_OK(ndfs_file_pwrite(f, 6000, tail, sizeof tail));      /* pages 2-4: 3 and 4 new */
+    TEST_ASSERT_EQUAL_UINT(9000, ndfs_file_size(f));
+    ndfs_file_close(f);
+    want = (uint8_t *)calloc(9000, 1);
+    TEST_ASSERT_NOT_NULL(want);
+    memcpy(want, data, 5000);
+    memcpy(want + 6000, tail, sizeof tail);
+    TEST_ASSERT_OK(ndfs_read_file(fs, "SYSTEM/G:DATA", &back, &n));
+    TEST_ASSERT_EQUAL_UINT(9000, n);
+    TEST_ASSERT(memcmp(back, want, 9000) == 0);
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_after));
+    TEST_ASSERT_EQUAL_UINT(free_before - 2, free_after);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "G:DATA", "SYSTEM", &after));
+    TEST_ASSERT_EQUAL_UINT(before.pages_in_file + 2, after.pages_in_file);
+    TEST_ASSERT(check_integrity(fs));
+    ndfs_free_data(back);
+    free(want);
+    free(data);
+    ndfs_close(fs);
+    return 0;
+}
+
+/* An empty file owns no page; the first write gives it an index block and a data page. */
+static int test_write_empty_file(void)
+{
+    ndfs_filesystem_t *fs = new_image();
+    uint8_t *data = pattern(100), *back = NULL;
+    size_t n = 0;
+    uint32_t free_before = 0, free_after = 0;
+    ndfs_object_entry_t e;
+    ndfs_file_t *f = NULL;
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/E:DATA", data, 0));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_before));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/E:DATA", &f));
+    TEST_ASSERT_OK(ndfs_file_pwrite(f, 0, data, 100));
+    ndfs_file_close(f);
+    TEST_ASSERT_OK(ndfs_read_file(fs, "SYSTEM/E:DATA", &back, &n));
+    TEST_ASSERT_EQUAL_UINT(100, n);
+    TEST_ASSERT(memcmp(back, data, 100) == 0);
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_after));
+    TEST_ASSERT_EQUAL_UINT(free_before - 2, free_after);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "E:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(NDFS_PTR_INDEXED, e.file_pointer.type);
+    TEST_ASSERT_EQUAL_UINT(1, e.pages_in_file);
+    TEST_ASSERT(check_integrity(fs));
+    ndfs_free_data(back);
+    free(data);
+    ndfs_close(fs);
+    return 0;
+}
+
+/* Refused, never approximated: a contiguous file past its run, an indexed file past page 511. */
+static int test_write_refused(void)
+{
+    ndfs_filesystem_t *fs = new_image();
+    uint8_t *data = pattern(2048);
+    ndfs_file_t *f = NULL;
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_create_contiguous_file(fs, "SYSTEM/C:DATA", 2));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/C:DATA", &f));
+    TEST_ASSERT_OK(ndfs_file_pwrite(f, 100, data, 10));
+    TEST_ASSERT_EQUAL_UINT(110, ndfs_file_size(f));
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_file_pwrite(f, 2u * 2048u, data, 1));
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_file_set_size(f, 2u * 2048u + 1u));
+    ndfs_file_close(f);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/I:DATA", data, 2048));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/I:DATA", &f));
+    TEST_ASSERT_EQUAL(NDFS_ERR_OUT_OF_RANGE, ndfs_file_pwrite(f, 512u * 2048u, data, 1));
+    TEST_ASSERT_EQUAL_UINT(2048, ndfs_file_size(f));
+    TEST_ASSERT_OK(ndfs_file_set_size(f, 1000));
+    TEST_ASSERT_EQUAL_UINT(1000, ndfs_file_size(f));
+    ndfs_file_close(f);
+    TEST_ASSERT(check_integrity(fs));
+    free(data);
+    ndfs_close(fs);
+    return 0;
+}
+
 void run_open_file_tests(void)
 {
     TEST_SUITE_BEGIN("Open files");
@@ -118,4 +250,8 @@ void run_open_file_tests(void)
     RUN_TEST(test_subindexed_any_byte);
     RUN_TEST(test_contiguous_any_byte);
     RUN_TEST(test_missing_file);
+    RUN_TEST(test_write_in_place);
+    RUN_TEST(test_write_grows);
+    RUN_TEST(test_write_empty_file);
+    RUN_TEST(test_write_refused);
 }

@@ -5389,6 +5389,161 @@ ndfs_error_t ndfs_file_pread(ndfs_file_t *f, uint64_t offset, void *buf, size_t 
     return NDFS_OK;
 }
 
+/* A new zeroed page from the free map for a file's data or index: the same
+ * calls write_data_page_to_index (data) and allocate_and_write_data (index)
+ * use. */
+static ndfs_error_t file_new_page(struct ndfs_filesystem *fs, bool index, uint32_t *out)
+{
+    uint8_t *p;
+    ndfs_error_t err = index ? ndfs_bf_find_free_hint(&fs->bit_file, out)
+                             : ndfs_bf_find_free_block(&fs->bit_file, out);
+    if (err != NDFS_OK) return NDFS_ERR_NO_SPACE;
+    ndfs_bf_mark_used(&fs->bit_file, *out);
+    p = write_page_ptr(fs, *out);
+    if (!p) return NDFS_ERR_CORRUPT;
+    memset(p, 0, NDFS_PAGE_SIZE);
+    return NDFS_OK;
+}
+
+/* The disk page for logical page `page` of an indexed file, made when it is not
+ * there. *made counts the pages taken from the free map (data and index). */
+static ndfs_error_t file_page_for_write(struct ndfs_filesystem *fs, ndfs_object_entry_t *obj, uint32_t page,
+                                        uint32_t *block, uint32_t *made, uint32_t *made_data)
+{
+    uint8_t *index_page;
+    ndfs_block_pointer_t ptr;
+    ndfs_error_t err;
+    int64_t b;
+
+    if (obj->file_pointer.type == NDFS_PTR_CONTIGUOUS && obj->file_pointer.block_id != 0) {
+        if (page >= obj->pages_in_file) return NDFS_ERR_NO_SPACE;
+        *block = obj->file_pointer.block_id + page;
+        return NDFS_OK;
+    }
+    if (obj->file_type_flags & NDFS_FT_CONTIGUOUS) return NDFS_ERR_NO_SPACE;
+    b = file_page_block(fs, obj, page);
+    if (b < 0) return NDFS_ERR_CORRUPT;
+    if (b > 0) { *block = (uint32_t)b; return NDFS_OK; }
+
+    if (obj->file_pointer.block_id == 0) { /* an empty file: its index block first */
+        uint32_t ib;
+        if (page >= NDFS_MAX_OBJECT_FILE_PTRS) return NDFS_ERR_OUT_OF_RANGE;
+        err = file_new_page(fs, true, &ib);
+        if (err != NDFS_OK) return err;
+        (*made)++;
+        obj->file_pointer.block_id = ib;
+        obj->file_pointer.type = NDFS_PTR_INDEXED;
+        obj->file_type_flags = NDFS_FT_INDEXED;
+    }
+    if (obj->file_pointer.type == NDFS_PTR_INDEXED) {
+        uint32_t db;
+        if (page >= NDFS_MAX_OBJECT_FILE_PTRS) return NDFS_ERR_OUT_OF_RANGE;
+        err = file_new_page(fs, false, &db);
+        if (err != NDFS_OK) return err;
+        (*made)++; (*made_data)++;
+        index_page = write_page_ptr(fs, obj->file_pointer.block_id);
+        if (!index_page) return NDFS_ERR_CORRUPT;
+        ptr.block_id = db; ptr.type = NDFS_PTR_CONTIGUOUS;
+        ndfs_bp_to_bytes(&ptr, index_page, (size_t)page * 4);
+        *block = db;
+        return NDFS_OK;
+    }
+    if (obj->file_pointer.type == NDFS_PTR_SUBINDEXED) {
+        uint32_t group = page / NDFS_MAX_OBJECT_FILE_PTRS, gb, db;
+        if (group >= NDFS_MAX_OBJECT_FILE_PTRS) return NDFS_ERR_OUT_OF_RANGE;
+        index_page = write_page_ptr(fs, obj->file_pointer.block_id);
+        if (!index_page) return NDFS_ERR_CORRUPT;
+        ptr = ndfs_bp_from_bytes(index_page, (size_t)group * 4);
+        if (!ndfs_bp_is_valid(&ptr)) {
+            err = file_new_page(fs, true, &gb);
+            if (err != NDFS_OK) return err;
+            (*made)++;
+            index_page = write_page_ptr(fs, obj->file_pointer.block_id);
+            if (!index_page) return NDFS_ERR_CORRUPT;
+            ptr.block_id = gb; ptr.type = NDFS_PTR_CONTIGUOUS;
+            ndfs_bp_to_bytes(&ptr, index_page, (size_t)group * 4);
+        }
+        gb = ptr.block_id;
+        err = file_new_page(fs, false, &db);
+        if (err != NDFS_OK) return err;
+        (*made)++; (*made_data)++;
+        index_page = write_page_ptr(fs, gb);
+        if (!index_page) return NDFS_ERR_CORRUPT;
+        ptr.block_id = db; ptr.type = NDFS_PTR_CONTIGUOUS;
+        ndfs_bp_to_bytes(&ptr, index_page, (size_t)(page % NDFS_MAX_OBJECT_FILE_PTRS) * 4);
+        *block = db;
+        return NDFS_OK;
+    }
+    return NDFS_ERR_CORRUPT;
+}
+
+ndfs_error_t ndfs_file_pwrite(ndfs_file_t *f, uint64_t offset, const void *buf, size_t len)
+{
+    struct ndfs_filesystem *fs;
+    ndfs_object_entry_t *obj;
+    const uint8_t *src = (const uint8_t *)buf;
+    uint32_t made = 0, made_data = 0;
+    ndfs_error_t err = NDFS_OK;
+    size_t done = 0;
+    int slot;
+
+    if (!f || (!buf && len)) return NDFS_ERR_NULL_PTR;
+    fs = f->fs;
+    if (fs->read_only) return NDFS_ERR_READ_ONLY;
+    if (len == 0) return NDFS_OK;
+    if (offset + len > 0xFFFFFFFFu) return NDFS_ERR_OUT_OF_RANGE; /* BYTES IN FILE is 32 bits */
+    obj = &fs->objects[f->object];
+
+    while (done < len) {
+        const uint64_t at = offset + done;
+        const uint32_t page = (uint32_t)(at / NDFS_PAGE_SIZE);
+        const size_t in_page = (size_t)(at % NDFS_PAGE_SIZE);
+        size_t n = NDFS_PAGE_SIZE - in_page;
+        uint32_t block;
+        uint8_t *p;
+        if (n > len - done) n = len - done;
+        err = file_page_for_write(fs, obj, page, &block, &made, &made_data);
+        if (err != NDFS_OK) break;
+        p = write_page_ptr(fs, block);
+        if (!p) { err = NDFS_ERR_IO; break; }
+        memcpy(p + in_page, src + done, n);
+        done += n;
+    }
+
+    /* What was written stays written, also when a later page was refused. */
+    if (done > 0 && offset + done > obj->bytes_in_file) obj->bytes_in_file = (uint32_t)(offset + done);
+    if (done > 0) obj->last_write_date = ndfs_nd_time_now();
+    if (made > 0) {
+        /* Allocated count, as ndfs_write_file keeps it; the owner is charged data
+         * and index pages, as update_existing_file charges them. */
+        obj->pages_in_file += made_data;
+        slot = find_user_by_index(fs, obj->user_index);
+        if (slot >= 0) {
+            fs->users[slot].pages_used += made;
+            write_user_page(fs, fs->users[slot].user_index);
+        }
+        write_bit_file(fs);
+    }
+    write_object_page(fs, obj->object_index);
+    return commit_writes(fs, err);
+}
+
+ndfs_error_t ndfs_file_set_size(ndfs_file_t *f, uint32_t size)
+{
+    ndfs_object_entry_t *obj;
+
+    if (!f) return NDFS_ERR_NULL_PTR;
+    if (f->fs->read_only) return NDFS_ERR_READ_ONLY;
+    obj = &f->fs->objects[f->object];
+    if ((obj->file_type_flags & NDFS_FT_CONTIGUOUS) &&
+        (uint64_t)size > (uint64_t)obj->pages_in_file * NDFS_PAGE_SIZE) return NDFS_ERR_NO_SPACE;
+    if (obj->bytes_in_file == size) return NDFS_OK;
+    obj->bytes_in_file = size;
+    obj->last_write_date = ndfs_nd_time_now();
+    write_object_page(f->fs, obj->object_index);
+    return commit_writes(f->fs, NDFS_OK);
+}
+
 void ndfs_file_close(ndfs_file_t *f)
 {
     free(f);
