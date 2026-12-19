@@ -467,6 +467,79 @@ static int test_quota_large_file_sub_index(void)
     return 0;
 }
 
+
+static uint32_t reserved_of(ndfs_filesystem_t *fs, const char *name)
+{
+    ndfs_user_entry_t *users = NULL;
+    size_t n = 0, i;
+    uint32_t r = 0xFFFFFFFFu;
+
+    if (ndfs_get_users(fs, &users, &n) != NDFS_OK) return r;
+    for (i = 0; i < n; i++) if (strcmp(users[i].user_name, name) == 0) r = users[i].pages_reserved;
+    ndfs_free_users(users);
+    return r;
+}
+
+/* Row 45 (nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md): SINTRAN charges every new page of a file to its
+ * user before taking it and refuses with error 75B when that would go over the user's reserved pages (CUSED, S3FS
+ * 055227B-055240B; GPADR 075601B-075632B gives the page back). ndfs-c raises the reservation instead, which host
+ * tools rely on when they copy files in; Ronny's decision (2026-12-19): keep that as the default, and refuse like
+ * SINTRAN only when the strict mode is asked for. */
+static ndfs_error_t put_pages(ndfs_filesystem_t *fs, const char *path, uint32_t pages)
+{
+    uint8_t *buf = (uint8_t *)malloc((size_t)pages * NDFS_PAGE_SIZE);
+    ndfs_error_t err;
+    if (!buf) return NDFS_ERR_ALLOC;
+    memset(buf, 0x33, (size_t)pages * NDFS_PAGE_SIZE);
+    err = ndfs_write_file(fs, path, buf, (size_t)pages * NDFS_PAGE_SIZE);
+    free(buf);
+    return err;
+}
+
+static int test_strict_quota_refuses_past_the_reservation(void)
+{
+    ndfs_filesystem_t *fs = new_smd75();
+    uint32_t free0 = 0, free1 = 0;
+    ndfs_object_entry_t e;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_add_user(fs, "ALPHA", 10));
+    TEST_ASSERT_OK(ndfs_set_strict_quota(fs, true));
+
+    /* Fits: 3 data pages + index page + object page = 5 of 10. */
+    TEST_ASSERT_OK(put_pages(fs, "ALPHA/FITS:DATA", 3));
+    TEST_ASSERT_EQUAL(5, used_of(fs, "ALPHA"));
+
+    /* Does not fit: 8 more data pages + an index page = 9, 5 left. Refused, nothing written. */
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free0));
+    TEST_ASSERT_EQUAL(NDFS_ERR_QUOTA, put_pages(fs, "ALPHA/BIG:DATA", 8));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free1));
+    TEST_ASSERT_EQUAL(free0, free1);
+    TEST_ASSERT_EQUAL(5, used_of(fs, "ALPHA"));
+    TEST_ASSERT_EQUAL(10, reserved_of(fs, "ALPHA"));
+    TEST_ASSERT_EQUAL(NDFS_ERR_NOT_FOUND, ndfs_get_object_entry(fs, "BIG:DATA", "ALPHA", &e));
+
+    /* Growing a file past the reservation is refused too, and the file keeps its old contents. */
+    TEST_ASSERT_EQUAL(NDFS_ERR_QUOTA, put_pages(fs, "ALPHA/FITS:DATA", 12));
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "FITS:DATA", "ALPHA", &e));
+    TEST_ASSERT_EQUAL(3u * NDFS_PAGE_SIZE, e.bytes_in_file);
+    TEST_ASSERT_EQUAL(5, used_of(fs, "ALPHA"));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_default_quota_still_grows_the_reservation(void)
+{
+    ndfs_filesystem_t *fs = new_smd75();
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_add_user(fs, "ALPHA", 10));
+    TEST_ASSERT_OK(put_pages(fs, "ALPHA/BIG:DATA", 20));
+    TEST_ASSERT_EQUAL(22, used_of(fs, "ALPHA"));          /* 20 data + index + object page */
+    TEST_ASSERT(reserved_of(fs, "ALPHA") >= 22);
+    ndfs_close(fs);
+    return 0;
+}
+
 void run_alloc_rules_tests(void)
 {
     TEST_SUITE_BEGIN("SINTRAN Allocation Rules Tests");
@@ -487,4 +560,6 @@ void run_alloc_rules_tests(void)
     RUN_TEST(test_indexed_file_placement);
     RUN_TEST(test_quota_charges_index_and_object_pages);
     RUN_TEST(test_quota_large_file_sub_index);
+    RUN_TEST(test_strict_quota_refuses_past_the_reservation);
+    RUN_TEST(test_default_quota_still_grows_the_reservation);
 }

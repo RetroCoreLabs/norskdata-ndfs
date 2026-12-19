@@ -73,6 +73,7 @@ struct ndfs_filesystem {
     uint32_t            total_pages; /* image size in whole pages */
     size_t              size;        /* total_pages * NDFS_PAGE_SIZE (working size) */
     bool                read_only;
+    bool                strict_quota;   /* ndfs_set_strict_quota: refuse past the reservation (75B) */
     bool                unaligned;   /* image size was not a whole multiple of NDFS_PAGE_SIZE */
 
     /* Page cache (see block above). */
@@ -2693,6 +2694,7 @@ static ndfs_error_t write_file_impl(ndfs_filesystem_t *fs,
         int32_t avail = (int32_t)user->pages_reserved - (int32_t)user->pages_used;
         if (avail < (int32_t)additional_needed) {
             uint32_t expansion = additional_needed - (avail > 0 ? (uint32_t)avail : 0);
+            if (fs->strict_quota) return NDFS_ERR_QUOTA;   /* SINTRAN 75B (CUSED), row 45 */
             uint32_t free_on_disk = ndfs_bf_count_free(&fs->bit_file);
             if (free_on_disk < expansion) return NDFS_ERR_NO_SPACE;
             user->pages_reserved += expansion;
@@ -2833,6 +2835,7 @@ ndfs_error_t ndfs_create_contiguous_file(ndfs_filesystem_t *fs,
         int32_t avail = (int32_t)user->pages_reserved - (int32_t)user->pages_used;
         if (avail < (int32_t)pages) {
             uint32_t expansion = pages - (avail > 0 ? (uint32_t)avail : 0);
+            if (fs->strict_quota) return NDFS_ERR_QUOTA;   /* SINTRAN 75B (CUSED), row 45 */
             if (ndfs_bf_count_free(&fs->bit_file) < expansion) return NDFS_ERR_NO_SPACE;
             user->pages_reserved += expansion;
         }
@@ -5333,6 +5336,13 @@ ndfs_error_t ndfs_get_file_properties(const ndfs_filesystem_t *fs,
     return NDFS_OK;
 }
 
+ndfs_error_t ndfs_set_strict_quota(ndfs_filesystem_t *fs, bool strict)
+{
+    if (!fs) return NDFS_ERR_NULL_PTR;
+    fs->strict_quota = strict;
+    return NDFS_OK;
+}
+
 const char *ndfs_strerror(ndfs_error_t err)
 {
     switch (err) {
@@ -5353,6 +5363,7 @@ const char *ndfs_strerror(ndfs_error_t err)
         case NDFS_ERR_CORRUPT:      return "Filesystem data corrupt";
         case NDFS_ERR_IO:           return "Block backend I/O failed";
         case NDFS_ERR_FILE_OPEN:    return "File is open";
+        case NDFS_ERR_QUOTA:        return "User's reserved pages are used up";
         default:                    return "Unknown error";
     }
 }

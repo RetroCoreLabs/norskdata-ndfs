@@ -295,6 +295,17 @@ ndfs_error_t ndfs_add_user(ndfs_filesystem_t *fs,
                            const char *name,
                            uint32_t reserved_pages);
 
+/**
+ * Choose what a write does when the user's reserved pages are not enough.
+ *
+ * Default (strict = false): the reservation is raised to fit, as long as the pack has the pages. Host tools that copy
+ * files onto an image rely on this.
+ * Strict (strict = true): refused with NDFS_ERR_QUOTA and nothing written, as SINTRAN does (error 75B; CUSED, S3FS
+ * 055227B-055240B; nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 45). For sintranx and for tests of
+ * SINTRAN's behaviour.
+ */
+ndfs_error_t ndfs_set_strict_quota(ndfs_filesystem_t *fs, bool strict);
+
 /** Remove a user (fails with NDFS_ERR_HAS_FILES if user has files). */
 ndfs_error_t ndfs_remove_user(ndfs_filesystem_t *fs, uint8_t index);
 

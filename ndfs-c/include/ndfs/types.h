@@ -61,6 +61,10 @@ typedef int ndfs_error_t;
  * it with error 105B and changes nothing (DLOBJ, S3FS 064175B-064201B). */
 #define NDFS_ERR_FILE_OPEN       -19
 
+/* Strict quota mode only (ndfs_set_strict_quota): the write needs more pages than the user has left of its
+ * reservation; SINTRAN's error 75B (CUSED, S3FS 055227B-055240B). Nothing is written. */
+#define NDFS_ERR_QUOTA           -20
+
 /* ── Constants ───────────────────────────────────────────────────── */
 
 /** Page size in bytes (1024 x 16-bit words). */
