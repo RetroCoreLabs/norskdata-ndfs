@@ -2931,6 +2931,11 @@ ndfs_error_t ndfs_delete_file(ndfs_filesystem_t *fs, const char *path)
     if (idx < 0) return NDFS_ERR_NOT_FOUND;
     obj = &fs->objects[idx];
 
+    /* An open file is not deleted: SINTRAN's DLOBJ (S3FS 064146B) reads the entry first and, when its current open
+     * count (bytes 36-37) is not 0, returns error 105B and changes nothing (064175B-064201B). nd-lang
+     * docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 57. */
+    if (obj->current_open_count != 0) return NDFS_ERR_FILE_OPEN;
+
     /* Real (non-sparse) data pages this file actually occupies on disk right
      * now, computed BEFORE freeing -- see count_real_data_pages_in_object().
      * This is the exact refund: sparse holes were never charged against
@@ -5347,6 +5352,7 @@ const char *ndfs_strerror(ndfs_error_t err)
         case NDFS_ERR_ALLOC:        return "Memory allocation failed";
         case NDFS_ERR_CORRUPT:      return "Filesystem data corrupt";
         case NDFS_ERR_IO:           return "Block backend I/O failed";
+        case NDFS_ERR_FILE_OPEN:    return "File is open";
         default:                    return "Unknown error";
     }
 }

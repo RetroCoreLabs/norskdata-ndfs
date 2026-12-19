@@ -119,10 +119,57 @@ static int test_refusals(void)
     return 0;
 }
 
+
+/* Row 57 (nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md): SINTRAN refuses to delete a file that is open.
+ * DLOBJ (S3FS 064146B, DELETE-FILE's routine) reads the entry first and, when its current open count (entry word 22B,
+ * bytes 36-37) is not 0, returns error 105B and changes nothing (064175B-064201B). The image here carries a count
+ * of 1 the way SINTRAN leaves it on the disc; the delete must be refused and the file, its pages and the free count
+ * must stay as they were. The text SINTRAN prints for 105B is NOT VALIDATED. */
+static int test_delete_refuses_an_open_file(void)
+{
+    ndfs_filesystem_t *fs = new_image(), *fs2 = NULL;
+    ndfs_object_update_t u;
+    ndfs_object_entry_t e;
+    uint8_t *img = NULL;
+    size_t img_n = 0, k, hits = 0;
+    uint32_t free_before = 0, free_after = 0;
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/OPENED:DATA", (const uint8_t *)"abc", 3));
+
+    /* Mark the entry with an unusual total open count (bytes 38-39) so it can be found in the image bytes. */
+    memset(&u, 0, sizeof u);
+    u.fields = NDFS_OBJ_TOTAL_OPEN_COUNT;
+    u.total_open_count = 0x5A3C;
+    TEST_ASSERT_OK(ndfs_update_object(fs, "SYSTEM/OPENED:DATA", &u));
+    TEST_ASSERT_OK(ndfs_to_buffer(fs, &img, &img_n));
+    ndfs_close(fs);
+    for (k = 0; k + 64 <= img_n; k += 64) {
+        if (img[k + 38] == 0x5A && img[k + 39] == 0x3C) {
+            img[k + 36] = 0x00; img[k + 37] = 0x01;     /* current open count 1 */
+            hits++;
+        }
+    }
+    TEST_ASSERT_EQUAL(1, hits);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(img, img_n, false, &fs2));
+    free(img);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs2, "OPENED:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(1, e.current_open_count);
+
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs2, &free_before));
+    TEST_ASSERT_EQUAL(NDFS_ERR_FILE_OPEN, ndfs_delete_file(fs2, "SYSTEM/OPENED:DATA"));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs2, &free_after));
+    TEST_ASSERT_EQUAL(free_before, free_after);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs2, "OPENED:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(3u, e.bytes_in_file);
+    ndfs_close(fs2);
+    return 0;
+}
+
 void run_object_update_tests(void)
 {
     TEST_SUITE_BEGIN("Object entry update");
     RUN_TEST(test_all_fields_kept);
     RUN_TEST(test_only_named_fields);
     RUN_TEST(test_refusals);
+    RUN_TEST(test_delete_refuses_an_open_file);
 }

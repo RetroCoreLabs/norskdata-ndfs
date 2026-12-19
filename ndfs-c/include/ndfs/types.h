@@ -57,6 +57,10 @@ typedef int ndfs_error_t;
  * See docs/NDFS-OBJECT-BLOCKS-SPEC.md section 6. */
 #define NDFS_ERR_OBJ_BLOCK_COLLISION -18
 
+/* The file is open (its object entry's current open count, bytes 36-37, is not 0): SINTRAN's DELETE-FILE refuses
+ * it with error 105B and changes nothing (DLOBJ, S3FS 064175B-064201B). */
+#define NDFS_ERR_FILE_OPEN       -19
+
 /* ── Constants ───────────────────────────────────────────────────── */
 
 /** Page size in bytes (1024 x 16-bit words). */
