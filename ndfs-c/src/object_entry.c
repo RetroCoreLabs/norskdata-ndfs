@@ -23,7 +23,37 @@ void ndfs_oe_init(ndfs_object_entry_t *entry)
 
 int32_t ndfs_oe_compute_file_number(uint32_t object_index, uint32_t user_index)
 {
-    /* One object block = 8 pages x 32 entries = 256 files. Successive blocks of
+    /* Measured rule (nd-lang OBGK1, OBGK2, OBG13): block b of user u is
+     * object-file pages b*2048 + u*8 .. +7 (256 users x 8 pages per block). */
+    const uint32_t entries_per_page       = 32u;
+    const uint32_t pages_per_object_block = 8u;
+    const uint32_t pages_per_block_row    = 2048u;
+    const uint32_t files_per_object_block = pages_per_object_block * entries_per_page;
+
+    uint32_t page            = object_index / entries_per_page;
+    uint32_t slot_in_page    = object_index % entries_per_page;
+    uint32_t block           = page / pages_per_block_row;
+    uint32_t page_within_row = page % pages_per_block_row;
+    uint32_t first_page_of_u = user_index * pages_per_object_block;
+    uint32_t offset_pages;
+
+    /* Unsigned subtraction would wrap, so compare before subtracting. */
+    if (page_within_row < first_page_of_u) {
+        return -1;
+    }
+    offset_pages = page_within_row - first_page_of_u;
+    if (offset_pages >= pages_per_object_block) {
+        return -1;
+    }
+    return (int32_t)(block * files_per_object_block
+                     + offset_pages * entries_per_page + slot_in_page);
+}
+
+int32_t ndfs_oe_compute_file_number_k_record(uint32_t object_index, uint32_t user_index)
+{
+    /* OLD ndfs rule, NOT what SINTRAN K or L does (measured OBGK1, nd-lang
+     * 8b9885d22). Kept to decode discs written by the old placement.
+     * One object block = 8 pages x 32 entries = 256 files. Successive blocks of
      * the same user are one whole index block (512 pages) apart. */
     const uint32_t entries_per_page       = 32u;
     const uint32_t pages_per_object_block = 8u;

@@ -74,6 +74,7 @@ struct ndfs_filesystem {
     size_t              size;        /* total_pages * NDFS_PAGE_SIZE (working size) */
     bool                read_only;
     bool                strict_quota;   /* ndfs_set_strict_quota: refuse past the reservation (75B) */
+    uint8_t             block_placement; /* ndfs_block_placement_t; 0 = NDFS_PLACEMENT_SINTRAN */
     bool                unaligned;   /* image size was not a whole multiple of NDFS_PAGE_SIZE */
 
     /* Page cache (see block above). */
@@ -108,6 +109,41 @@ struct ndfs_filesystem {
         uint8_t *seen;      /* one byte per page: already copied */
     } undo;
 };
+
+/*
+ * Set an entry's file number and its "SINTRAN cannot see this" mark.
+ *
+ * The measured rule (block b at object-file pages b*2048 + user*8, nd-lang
+ * OBGK1/OBG13) comes first. An entry that lies in none of the user's blocks
+ * under that rule but in one under the OLD ndfs rule (n*512 + user*8) was
+ * written by the old placement: SINTRAN K does not list it (nd-lang OBGK2),
+ * so it is marked, and it keeps its old-rule number so it can still be listed
+ * and read. Under NDFS_PLACEMENT_K_RECORD the old rule is the one in use, so a
+ * file this library places that way gets the same mark.
+ */
+static void set_file_number(ndfs_object_entry_t *oe)
+{
+    int32_t fn = ndfs_oe_compute_file_number(oe->object_index, oe->user_index);
+
+    oe->sintran_cannot_see = false;
+    if (fn < 0) {
+        fn = ndfs_oe_compute_file_number_k_record(oe->object_index, oe->user_index);
+        oe->sintran_cannot_see = (fn >= 0);
+    }
+    oe->file_number = (fn < 0) ? 0u : (uint32_t)fn;
+}
+
+/*
+ * Put the entry's object block in bits 15-12 of word 16B (byte 32, high four bits), as SINTRAN's create does
+ * (word 16B := block << 12, s3fs-vs-ndfs-c-2026-12-19.md row 23). Measured, lane 2 OBG7: F161 (file 255) word
+ * 16B = 0, F162 (file 256, first of block 1) = 010000B. The low bits of byte 32 (file_type) are kept.
+ * Call after set_file_number.
+ */
+static void set_block_bits(ndfs_object_entry_t *oe)
+{
+    uint32_t block = oe->file_number / NDFS_FILES_PER_OBJECT_BLOCK;
+    oe->file_type = (uint8_t)((oe->file_type & 0x0Fu) | ((block & 0x0Fu) << 4));
+}
 
 /* ── Forward declarations ────────────────────────────────────────── */
 
@@ -469,66 +505,26 @@ static void add_object(struct ndfs_filesystem *fs, const ndfs_object_entry_t *ob
     fs->object_count++;
 }
 
-/* Assign every entry the number SINTRAN reports - the 307 in "FILE 307".
+/* Assign every entry the number SINTRAN reports - the 512 in "FILE 512".
  *
- * The number is logical_block*256 + slot_in_block, where **logical_block is the ORDINAL
- * RANK of the entry's index-block group among the groups that user occupies**, ascending
- * - NOT the physical group number.
+ * The number is block*256 + entry, with the block taken from the entry's position: block b of user u is
+ * object-file pages b*2048 + u*8 .. +7 (see set_file_number). Measured, lane 2 S3FN1-S3FN2 (nd-lang 0eaab2174,
+ * docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md): with block 1 emptied by deletes, F512 in block 2 stays
+ * FILE 512 in LIST-FILES and FILE-STATISTICS.
  *
- * That distinction only shows up once an overflow block has been relocated, and SINTRAN
- * relocates them freely. Measured live on 2026-08-02: user 8 with 300 files held block 0
- * in group 0 and its overflow in group 2; creating files for user 136 (whose HOME is
- * group 2, slot 8) moved user 8's overflow to group 3, and then user 200 moved it to
- * group 4. All 300 files survived, reported by SINTRAN throughout as FILE 0..299.
- *
- * The old "block = page / 512" formula gave 0..255 then 1024..1067 for that user, where
- * SINTRAN says 256..299. It looked right on the earlier BIGMAN pack only because nothing
- * had displaced that pack's overflow block, so rank happened to equal group number.
+ * Until 2026-12-20 this step used the RANK of the entry's index group among the groups the user occupies,
+ * after a 2026-08-02 account of a K pack where user 8's overflow block sat in group 2, then 3, then 4. The rank
+ * gives 256 for the measured case above, so it is not SINTRAN's rule; and SINTRAN finds a block with a fixed
+ * formula and moves none (carve: ROBJE 055607B-055611B, FINDX, COBJE 061502B), so which program wrote the
+ * group-2 and group-3 states is NOT VALIDATED. Entries the old ndfs placement wrote get their old-rule number
+ * and the sintran_cannot_see mark.
  */
 static void assign_file_numbers(struct ndfs_filesystem *fs)
 {
-    size_t i, j;
+    size_t i;
 
     for (i = 0; i < fs->object_count; i++) {
-        uint8_t  user = fs->objects[i].user_index;
-        uint32_t page = fs->objects[i].object_index / NDFS_ENTRIES_PER_PAGE;
-        uint32_t group = page / NDFS_PAGES_PER_INDEX_BLOCK;
-        uint32_t slot_base, offset_pages, slot;
-        uint32_t rank = 0;
-
-        /* Rank of this group among the groups this user occupies. */
-        for (j = 0; j < fs->object_count; j++) {
-            uint32_t other_page, other_group;
-            if (fs->objects[j].user_index != user) continue;
-            other_page  = fs->objects[j].object_index / NDFS_ENTRIES_PER_PAGE;
-            other_group = other_page / NDFS_PAGES_PER_INDEX_BLOCK;
-            if (other_group < group) {
-                size_t k;
-                int already = 0;
-                for (k = 0; k < j; k++) {
-                    uint32_t p2, g2;
-                    if (fs->objects[k].user_index != user) continue;
-                    p2 = fs->objects[k].object_index / NDFS_ENTRIES_PER_PAGE;
-                    g2 = p2 / NDFS_PAGES_PER_INDEX_BLOCK;
-                    if (g2 == other_group) { already = 1; break; }
-                }
-                if (!already) rank++;
-            }
-        }
-
-        /* The slot WITHIN a group is (user % 64) - 64 users fill one 512-page group. */
-        slot_base = (uint32_t)(user % NDFS_USERS_PER_INDEX_BLOCK) * NDFS_PAGES_PER_OBJECT_BLOCK;
-        offset_pages = (page % NDFS_PAGES_PER_INDEX_BLOCK) - slot_base;
-
-        if ((page % NDFS_PAGES_PER_INDEX_BLOCK) < slot_base
-            || offset_pages >= NDFS_PAGES_PER_OBJECT_BLOCK) {
-            fs->objects[i].file_number = 0u;   /* outside this user's slot */
-            continue;
-        }
-
-        slot = offset_pages * NDFS_ENTRIES_PER_PAGE
-             + (fs->objects[i].object_index % NDFS_ENTRIES_PER_PAGE);
-        fs->objects[i].file_number = rank * NDFS_FILES_PER_OBJECT_BLOCK + slot;
+        set_file_number(&fs->objects[i]);
     }
 }
 
@@ -629,11 +625,7 @@ static ndfs_error_t load_structures(struct ndfs_filesystem *fs)
                          * per-user and differs as soon as the user owns more
                          * than one object block, because block n sits a whole
                          * index block further on. */
-                        {
-                            int32_t fn = ndfs_oe_compute_file_number(oe.object_index,
-                                                                     oe.user_index);
-                            oe.file_number = (fn < 0) ? 0u : (uint32_t)fn;
-                        }
+                        set_file_number(&oe);
                         /* Resolve user name */
                         ui = find_user_by_index(fs, oe.user_index);
                         if (ui >= 0) {
@@ -692,11 +684,7 @@ static ndfs_error_t load_structures(struct ndfs_filesystem *fs)
                             /* See the sibling loop above: physical position is
                              * not the user-visible file number once a user owns
                              * more than one object block. */
-                            {
-                                int32_t fn = ndfs_oe_compute_file_number(oe.object_index,
-                                                                         oe.user_index);
-                                oe.file_number = (fn < 0) ? 0u : (uint32_t)fn;
-                            }
+                            set_file_number(&oe);
                             ui = find_user_by_index(fs, oe.user_index);
                             if (ui >= 0) {
                                 memcpy(oe.user_name, fs->users[ui].user_name,
@@ -1072,28 +1060,39 @@ static uint32_t count_charged_pages_in_object(const struct ndfs_filesystem *fs,
  * index (slot = user*8 .. user*8+7, in the user's group of 64). Each is charged to the user. */
 static uint32_t count_user_object_pages(const struct ndfs_filesystem *fs, uint8_t user_index)
 {
+    /* Every object page of every block the user can have: block b is index group 4b + user/64 (pages
+     * b*2048 + user*8 .. +7, lane 2 OBGK1/OBG13), and each object page is charged to the user whose entries it
+     * holds (WOBJE 056033B, s3fs-vs-ndfs-c-2026-12-19.md row 27). Counting only block 0 made fsck report a quota
+     * difference for every user with a second block. */
     const ndfs_master_block_t *mb = &fs->master_block;
-    uint32_t group = (uint32_t)user_index / NDFS_USERS_PER_INDEX_BLOCK;
+    uint32_t home = (uint32_t)user_index / NDFS_USERS_PER_INDEX_BLOCK;
     uint32_t first = ((uint32_t)user_index % NDFS_USERS_PER_INDEX_BLOCK) * NDFS_PAGES_PER_OBJECT_BLOCK;
-    uint32_t count = 0, k;
-    const uint8_t *index_page = NULL;
+    uint32_t groups_per_block = NDFS_MAX_USERS * NDFS_PAGES_PER_OBJECT_BLOCK / NDFS_PAGES_PER_INDEX_BLOCK; /* 4 */
+    uint32_t count = 0, k, b;
+    bool sub = (mb->object_file_ptr.type == NDFS_PTR_SUBINDEXED);
 
     if (!ndfs_bp_is_valid(&mb->object_file_ptr)) return 0;
-    if (mb->object_file_ptr.type == NDFS_PTR_INDEXED) {
-        if (group != 0) return 0;
-        index_page = read_page(fs, mb->object_file_ptr.block_id);
-    } else if (mb->object_file_ptr.type == NDFS_PTR_SUBINDEXED) {
-        const uint8_t *sub_page = read_page(fs, mb->object_file_ptr.block_id);
-        ndfs_block_pointer_t gp;
-        if (!sub_page) return 0;
-        gp = ndfs_bp_from_bytes(sub_page, group * 4);
-        if (!ndfs_bp_is_valid(&gp)) return 0;
-        index_page = read_page(fs, gp.block_id);
-    }
-    if (!index_page) return 0;
-    for (k = 0; k < NDFS_PAGES_PER_OBJECT_BLOCK; k++) {
-        ndfs_block_pointer_t p = ndfs_bp_from_bytes(index_page, (first + k) * 4);
-        if (ndfs_bp_is_valid(&p)) count++;
+    if (!sub && mb->object_file_ptr.type != NDFS_PTR_INDEXED) return 0;
+    for (b = 0; b < NDFS_MAX_OBJECT_BLOCKS; b++) {
+        uint32_t group = b * groups_per_block + home;
+        const uint8_t *index_page = NULL;
+        if (sub) {
+            /* read again each time: the cache may have dropped it while the last index page was read */
+            const uint8_t *sub_page = read_page(fs, mb->object_file_ptr.block_id);
+            ndfs_block_pointer_t gp;
+            if (!sub_page) return count;
+            gp = ndfs_bp_from_bytes(sub_page, group * 4);
+            if (!ndfs_bp_is_valid(&gp)) continue;
+            index_page = read_page(fs, gp.block_id);
+        } else {
+            if (group != 0) break;               /* an Indexed object file holds group 0 only */
+            index_page = read_page(fs, mb->object_file_ptr.block_id);
+        }
+        if (!index_page) continue;
+        for (k = 0; k < NDFS_PAGES_PER_OBJECT_BLOCK; k++) {
+            ndfs_block_pointer_t p = ndfs_bp_from_bytes(index_page, (first + k) * 4);
+            if (ndfs_bp_is_valid(&p)) count++;
+        }
     }
     return count;
 }
@@ -1178,6 +1177,30 @@ static int find_free_user_slot(const struct ndfs_filesystem *fs,
 
     home = (uint32_t)(user_index / NDFS_USERS_PER_INDEX_BLOCK);
 
+    /* SINTRAN's rule (the default): block b is group 4*b + home, at the user's slot, so its pages are
+     * b*2048 + u*8 .. +7. Measured on L (lane 2 OBG7) and K (OBGK1, nd-lang 8b9885d22); carve TAOBL 145101B-145110B,
+     * ROBJE 055607B-055611B. A new file takes the lowest free number, block 0 first (lane 2 OBG11). A block's pages
+     * can never be another user's block-0 pages (those are pages 0-2047), so nothing is skipped or moved. */
+    if (fs->block_placement == NDFS_PLACEMENT_SINTRAN) {
+        uint32_t b;
+        for (b = 0; b < max_blocks; b++) {
+            group = b * (NDFS_MAX_USERS * NDFS_PAGES_PER_OBJECT_BLOCK / NDFS_PAGES_PER_INDEX_BLOCK) + home; /* 256*8/512 = 4 */
+            if (b >= allocated_blocks && b > 0 && !user_uses_group(fs, user_index, group)) {
+                /* All allocated blocks are full: open block b (the caller raises the allocated count). */
+                uint32_t first = physical_slot_in_group(user_index, group, 0);
+                return slot_in_use(fs, first) ? -1 : (int)first;
+            }
+            for (slot_in_block = 0; slot_in_block < NDFS_FILES_PER_OBJECT_BLOCK; slot_in_block++) {
+                uint32_t phys = physical_slot_in_group(user_index, group, slot_in_block);
+                if (!slot_in_use(fs, phys)) return (int)phys;
+            }
+        }
+        return -1;
+    }
+
+    /* NDFS_PLACEMENT_K_RECORD: the older rule of docs/NDFS-OBJECT-BLOCKS-SPEC.md section 6.1. NOT what SINTRAN K
+     * or L does (lane 2 OBGK1, nd-lang 8b9885d22); kept as an option that nothing uses by default (Ronny,
+     * 2026-12-19). */
     /* Groups this user already occupies, plus HOME (block 0, which must be searched even
      * when the user has no entries yet). Holes are normal - deleting a file leaves one and
      * SINTRAN never compacts. */
@@ -1293,7 +1316,8 @@ static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
          * copied or moved: the old block's directory-page pointers for
          * pageIdx 0-511 stay exactly where they are; only a new level of
          * indirection is added above it. Mirrors EnsureObjectDirPage in the
-         * C# reference implementation (RetroFS.NDFS/FileSystems/NdfsFileSystem.cs). */
+         * C# implementation (RetroIO, RetroIO.Storage.Ndfs/src/FileSystems/NdfsFileSystem.cs; it was RetroFS.NDFS
+         * before the move to RetroIO). */
         uint32_t old_index_block_id = mb->object_file_ptr.block_id;
         uint32_t sub_blk;
         uint8_t *sub_page;
@@ -1757,8 +1781,8 @@ static ndfs_error_t create_new_file(struct ndfs_filesystem *fs,
      * span several object blocks, each a whole index block apart. Compute it here
      * as well as on load, or a freshly created file reports number 0 until the
      * image is reloaded. */
-    entry.file_number = (uint32_t)ndfs_oe_compute_file_number(entry.object_index,
-                                                              entry.user_index);
+    set_file_number(&entry);
+    set_block_bits(&entry);
     memcpy(entry.user_name, fs->users[user_slot].user_name, NDFS_NAME_MAX + 1);
     /* pages_in_file counts the pages ACTUALLY ALLOCATED, not the logical extent.
      *
@@ -2744,8 +2768,8 @@ static void register_contiguous_run(struct ndfs_filesystem *fs, ndfs_user_entry_
      * span several object blocks, each a whole index block apart. Compute it here
      * as well as on load, or a freshly created file reports number 0 until the
      * image is reloaded. */
-    entry.file_number = (uint32_t)ndfs_oe_compute_file_number(entry.object_index,
-                                                              entry.user_index);
+    set_file_number(&entry);
+    set_block_bits(&entry);
     memcpy(entry.user_name, user->user_name, NDFS_NAME_MAX + 1);
 
     /* Unlike an indexed file, allocated and logical extent are the same here,
@@ -4275,6 +4299,7 @@ typedef struct {
     fsck_list_t  orphans;          /* marked used, no owner, below the declared capacity */
     fsck_list_t  free_ref;         /* used by a file or structure, marked free */
     fsck_list_t  was_empty;        /* index into fs->objects: reads 1 byte, owns no page (R7) */
+    fsck_list_t  unseen;           /* index into fs->objects: placed the old ndfs way, SINTRAN cannot see it (R8) */
     uint32_t     spare_marked_used;
     uint32_t     multiply_referenced;
     uint32_t     reserved_unmarked;/* blocks 0..6 not marked used */
@@ -4293,6 +4318,7 @@ static void fsck_state_free(fsck_state_t *st)
     free(st->orphans.v);
     free(st->free_ref.v);
     free(st->was_empty.v);
+    free(st->unseen.v);
     memset(st, 0, sizeof(*st));
 }
 
@@ -4649,6 +4675,19 @@ static ndfs_error_t fsck_analyze(const struct ndfs_filesystem *fs, bool verbose,
                     one_byte_with_pages++;
                 }
             }
+            /* Placed by the old ndfs rule (block n at object-file pages n*512 + user*8):
+             * SINTRAN looks for block n at pages n*2048 + user*8 and does not see this file at all (lane 2
+             * OBGK2, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md section 5d). */
+            if (obj->sintran_cannot_see) {
+                bool oom_u = false;
+                char full[48];
+                ndfs_oe_full_name(obj, full, sizeof(full));
+                fsck_say(t, "  WARNING: File '%s/%s' (FILE %u) is where the old ndfs placement put it; SINTRAN cannot see it. --fix moves it (R8).\n",
+                         obj->user_name, full, (unsigned)obj->file_number);
+                fsck_list_add(&st->unseen, (uint32_t)i, &oom_u);
+                if (oom_u) st->oom = true;
+                st->warnings++;
+            }
             if (!ndfs_bp_is_valid(&obj->file_pointer) &&
                 (obj->pages_in_file > 0 ||
                  (obj->file_pointer.type == NDFS_PTR_RESERVED && obj->file_pointer.block_id != 0))) {
@@ -4855,7 +4894,53 @@ static void fsck_say_block_line(fsck_text_t *t, bool dry, const char *rule, uint
     (*shown)++;
 }
 
-/* Run the repairs R1 to R5 and R7 of docs/FSCK-FIX-PLAN.md. `st` is the analysis of the image as it is.
+/*
+ * R8: move an entry the old ndfs placement put where SINTRAN does not look (block n at pages n*512 + user*8) to
+ * where SINTRAN looks (block n at pages n*2048 + user*8, measured lane 2 OBGK1/OBG13). Same block, same file number
+ * when that entry is free, else the lowest free entry of the same block. Only the 64-byte entry moves; the file's
+ * pointer, pages and data stay where they are. The new object page is made and charged to the owner as SINTRAN's
+ * create does; the old one is given back when it is left empty, as a delete does.
+ *
+ * Refused with NDFS_ERR_INVALID_ARG for a file with versions (its version words point at other entries, and this
+ * library does not handle versions yet), NDFS_ERR_OBJ_BLOCKS_FULL when the block has no free entry, NDFS_ERR_NO_SPACE
+ * when no page is free for the object page. Nothing changes when it is refused.
+ */
+static ndfs_error_t move_entry_where_sintran_looks(struct ndfs_filesystem *fs, size_t i, bool *bits_changed)
+{
+    ndfs_object_entry_t *obj = &fs->objects[i];
+    uint32_t old = obj->object_index;
+    uint8_t  u = obj->user_index;
+    uint32_t block = obj->file_number / NDFS_FILES_PER_OBJECT_BLOCK;
+    uint32_t want = obj->file_number % NDFS_FILES_PER_OBJECT_BLOCK;
+    uint32_t base = (block * (NDFS_MAX_USERS * NDFS_PAGES_PER_OBJECT_BLOCK)
+                     + (uint32_t)u * NDFS_PAGES_PER_OBJECT_BLOCK) * NDFS_ENTRIES_PER_PAGE;
+    uint32_t k, target = 0xFFFFFFFFu;
+
+    if (!obj->sintran_cannot_see) return NDFS_OK;
+    if (obj->next_version != (uint16_t)old || obj->prev_version != (uint16_t)old) return NDFS_ERR_INVALID_ARG;
+
+    for (k = 0; k < NDFS_FILES_PER_OBJECT_BLOCK; k++) {
+        uint32_t cand = base + (want + k) % NDFS_FILES_PER_OBJECT_BLOCK;
+        if (!slot_in_use(fs, cand)) { target = cand; break; }
+    }
+    if (target == 0xFFFFFFFFu) return NDFS_ERR_OBJ_BLOCKS_FULL;
+    if (ensure_object_dir_page(fs, target, u) == 0) return NDFS_ERR_NO_SPACE;
+    *bits_changed = true;
+
+    obj->object_index = target;
+    obj->disk_object_index = (uint16_t)target;
+    obj->next_version = (uint16_t)target;
+    obj->prev_version = (uint16_t)target;
+    set_file_number(obj);
+    set_block_bits(obj);
+
+    write_object_page(fs, target);
+    if (!release_object_dir_page_if_empty(fs, old, u)) write_object_page(fs, old);
+    write_user_page(fs, u);
+    return NDFS_OK;
+}
+
+/* Run the repairs R1 to R5, R7 and R8 of docs/FSCK-FIX-PLAN.md. `st` is the analysis of the image as it is.
  * Returns the number of repairs done (or listed, in a dry run). */
 static ndfs_error_t fsck_repair(struct ndfs_filesystem *fs, const ndfs_fsck_options_t *o,
                                 fsck_state_t *st, fsck_text_t *t, int *n_repairs, bool *refused)
@@ -5000,6 +5085,28 @@ static ndfs_error_t fsck_repair(struct ndfs_filesystem *fs, const ndfs_fsck_opti
                 fsck_say(t, "  R7 %s/%s: not done (%s)\n", obj->user_name, full, ndfs_strerror(e));
                 continue;
             }
+        }
+        count++;
+    }
+
+    /* R8: a file SINTRAN cannot see, moved to where SINTRAN looks. */
+    for (i = 0; i < st->unseen.n; i++) {
+        ndfs_object_entry_t *obj = &fs->objects[st->unseen.v[i]];
+        char full[48];
+        uint32_t old_number = obj->file_number;
+        ndfs_oe_full_name(obj, full, sizeof(full));
+        if (dry) {
+            fsck_say(t, "  would R8 %s/%s: move the entry to where SINTRAN looks for FILE %u\n",
+                     obj->user_name, full, (unsigned)old_number);
+        } else {
+            ndfs_error_t e = move_entry_where_sintran_looks(fs, st->unseen.v[i], &bits_changed);
+            if (e != NDFS_OK) {
+                fsck_say(t, "  R8 %s/%s: not done (%s)\n", obj->user_name, full, ndfs_strerror(e));
+                continue;
+            }
+            fsck_say(t, "  R8 %s/%s: moved to object-file position %u, now FILE %u (was FILE %u)\n",
+                     obj->user_name, full, (unsigned)obj->object_index, (unsigned)obj->file_number,
+                     (unsigned)old_number);
         }
         count++;
     }
@@ -5340,6 +5447,14 @@ ndfs_error_t ndfs_set_strict_quota(ndfs_filesystem_t *fs, bool strict)
 {
     if (!fs) return NDFS_ERR_NULL_PTR;
     fs->strict_quota = strict;
+    return NDFS_OK;
+}
+
+ndfs_error_t ndfs_set_object_block_placement(ndfs_filesystem_t *fs, ndfs_block_placement_t placement)
+{
+    if (!fs) return NDFS_ERR_NULL_PTR;
+    if (placement != NDFS_PLACEMENT_SINTRAN && placement != NDFS_PLACEMENT_K_RECORD) return NDFS_ERR_INVALID_ARG;
+    fs->block_placement = (uint8_t)placement;
     return NDFS_OK;
 }
 

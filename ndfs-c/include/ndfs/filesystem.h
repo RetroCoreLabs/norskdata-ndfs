@@ -306,6 +306,26 @@ ndfs_error_t ndfs_add_user(ndfs_filesystem_t *fs,
  */
 ndfs_error_t ndfs_set_strict_quota(ndfs_filesystem_t *fs, bool strict);
 
+/**
+ * Where a user's object block past block 0 goes in the object file.
+ *
+ * NDFS_PLACEMENT_SINTRAN (the default): block b of user u is object-file pages b*2048 + u*8 .. +7, the same slot
+ *   (u mod 64) as block 0, four groups of 512 pages higher per block. Measured on SINTRAN III VSX/500 L (lane 2
+ *   OBG7) and K (lane 2 OBGK1 on nd100x BIGDISK0-K-100.IMG), nd-lang
+ *   docs/measurements/object-blocks-on-disc-2026-12-19.md sections 5 and 5c, commit 8b9885d22; carve TAOBL
+ *   145101B-145110B, ROBJE 055607B-055611B.
+ * NDFS_PLACEMENT_K_RECORD: the older rule of docs/NDFS-OBJECT-BLOCKS-SPEC.md section 6.1 - the first higher group
+ *   of 512 pages whose slot is free and is not another existing user's home. NOT what SINTRAN K or L does
+ *   (OBGK1, nd-lang 8b9885d22). Kept as an option that nothing uses by default (Ronny, 2026-12-19).
+ */
+typedef enum {
+    NDFS_PLACEMENT_SINTRAN  = 0,
+    NDFS_PLACEMENT_K_RECORD = 1
+} ndfs_block_placement_t;
+
+/** Choose the placement rule for blocks made from now on. NDFS_ERR_INVALID_ARG for an unknown value. */
+ndfs_error_t ndfs_set_object_block_placement(ndfs_filesystem_t *fs, ndfs_block_placement_t placement);
+
 /** Remove a user (fails with NDFS_ERR_HAS_FILES if user has files). */
 ndfs_error_t ndfs_remove_user(ndfs_filesystem_t *fs, uint8_t index);
 
@@ -735,7 +755,7 @@ typedef enum {
 /** Options of ndfs_fsck_ex(). All false/NULL = the read only check. See docs/FSCK-FIX-PLAN.md. */
 typedef struct {
     bool        verbose;      /**< orphan runs, both owners of every cross-link, quota table, machine lines */
-    bool        fix;          /**< repairs R1 to R4 (bit file, Extended Info checksum), R7 (1-byte file with no page was empty), and R5 with recover_orphans_user */
+    bool        fix;          /**< repairs R1 to R4 (bit file, Extended Info checksum), R7 (1-byte file with no page was empty), R8 (move a file the old ndfs placement put where SINTRAN cannot see it), and R5 with recover_orphans_user */
     bool        dry_run;      /**< with fix: list the repairs, write nothing */
     bool        force;        /**< with fix: the caller has stopped any emulator that has the image entered */
     const char *recover_orphans_user; /**< R5: orphan runs that hold data become files ORPHAN-n:DATA of this user */

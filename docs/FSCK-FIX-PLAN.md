@@ -47,6 +47,7 @@ Rule: a repair is allowed only if (a) the right value follows from the bytes on 
 | R5 | Orphan page with data | NOT freed. With --recover-orphans: copy each run of orphan pages into a new file LOSTFOUND/ORPHAN-<firstblock>:DATA owned by a chosen user, the pages stay where they are, then the file index points at them | no byte is lost or moved |
 | R6 | pages_used differs from the SINTRAN rule (data + index blocks + object-entry pages) | recompute and store, ONLY with --fix-quota, ONLY after TODO T7/T8 confirm the rule | rule is proven for 8 of 11 users only |
 | R7 | File reads 1 byte (length field 0) but owns no page | store the length as 0xFFFFFFFF (empty), as SINTRAN does | 1 byte cannot be held without a page; SINTRAN itself copies such a file as SOURCE EMPTY (added 2026-11-09, see below) |
+| R8 | A file in object block n at object-file pages n*512 + user*8, where the old ndfs placement put it | move the 64-byte entry to block n at pages n*2048 + user*8, the same file number when free, else the lowest free one in that block; the object page there is made and charged to the owner, the old one given back when left empty | SINTRAN does not see the file where it is (lane 2 OBGK2, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md section 5d); the file's pointer, pages and data do not move. A file with versions is not moved (added 2026-12-19) |
 
 Not repaired, only reported (reason in brackets):
 - Cross-links (which owner is right is unknown; a copy-out of both files with the shared pages named is offered instead: --salvage DIR).

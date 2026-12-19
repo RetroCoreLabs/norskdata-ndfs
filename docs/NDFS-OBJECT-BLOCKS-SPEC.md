@@ -60,23 +60,27 @@ Both nibbles must be clamped to 1..16 on write. All four implementations do this
 The object file is one global structure for the pack. Each **index block** holds 512 page pointers;
 each page holds 32 entries.
 
-> **Object block `n` (0-based) for user `U` occupies object-file pages
-> `n*512 + U*8` through `n*512 + U*8 + 7`.**
+> **CORRECTED 2026-12-19. Object block `n` (0-based) for user `U` occupies object-file pages
+> `n*2048 + U*8` through `n*2048 + U*8 + 7`** - index group `4n + U div 64`, at slot `U mod 64`.
 
-So successive blocks of the same user are **one whole index block apart** — a stride of 512 pages.
-The object file behaves as a two-dimensional array indexed by (block, user).
+Measured on lane 2 of nd-lang: on SINTRAN L (OBG7, OBG13) and on SINTRAN K (OBGK1), and read in the
+SINTRAN L code: ROBJE 055607B-055611B, FINDX and COBJE work out the page with this fixed formula and
+no table. So 256 users x 8 pages = 2048 pages lie between one block and the next. Nothing in SINTRAN
+moves a block, as far as the routines carved so far show. A block anywhere else is not seen: OBGK2
+put user 0's block 1 in group 1 (pages 512-519, the old rule of this document), and SINTRAN K listed
+nothing for that file. See nd-lang `docs/measurements/object-blocks-on-disc-2026-12-19.md`
+sections 5c and 5d.
 
-> **REFINED 2026-08-02 — this holds only for an UNOBSTRUCTED block.** A user's blocks all sit at
-> slot `U mod 64` of an index-block group, and block 0 is in the home group `U div 64` — which is
-> exactly `U*8`. But an overflow block **skips** any group whose slot belongs to another user, and
-> SINTRAN **relocates** it if that owner later needs the group. So the physical group is not
-> `n`, and it can change over the life of the pack. See section 6.1.
+The earlier text here said `n*512 + U*8`, with an overflow block skipping other users' home groups and
+being moved later. That is NOT what SINTRAN K or L does. The libraries keep that rule only as an option
+that nothing uses by default (C: `NDFS_PLACEMENT_K_RECORD`), and fsck repair R8 moves files placed that
+way (docs/FSCK-FIX-PLAN.md).
 
 ### Consequence: the object file must be SubIndexed
 
 An **Indexed** object file has a single index block = 512 page pointers, addressing pages 0..511 —
-which is exactly block 0 for users 0..63. **Block 1 begins at page 512 and cannot be addressed at
-all.** Granting a second object block on such a pack requires converting the object file to
+which is exactly block 0 for users 0..63. **Block 0 of users 64-255 and every block 1 or higher
+(from page 2048) cannot be addressed at all.** Granting a second object block on such a pack requires converting the object file to
 **SubIndexed** first (allocate a sub-index, move the existing index block under it, rewrite
 `MasterBlock.ObjectFilePointer`).
 
@@ -102,12 +106,19 @@ The physical position of an entry is `page * 32 + slotInPage`. The number SINTRA
 user — the `n` in `FILE n` — is **per user** and is derived like this:
 
 ```
-block      = page / 512                                   <-- WRONG, see 6.2
-slot       = (page % 512 - user*8) * 32 + slotInPage
+block      = page / 2048
+slot       = (page % 2048 - user*8) * 32 + slotInPage
 fileNumber = block * 256 + slot
 ```
 
-> **CORRECTED 2026-08-02.** `block` is **not** the physical group — it is the ORDINAL RANK of the
+> **CORRECTED 2026-12-19** to the measured placement of section 3 (lane 2 OBGK2: KF003 at block 0,
+> page 7, entry 30 is `FILE 254`; OBG13: F194, entry 32 of block 1, is `FILE 288`). SINTRAN's create
+> also writes the block into entry word 16B, bits 15-12 (OBG7: F162, the first file of block 1, has
+> 010000B). A file above an EMPTY block keeps its number (S3FN1-S3FN2, nd-lang 0eaab2174: F512 stays
+> FILE 512 after block 1 is emptied), so the block comes from the position, not a rank. The table below
+> and the 2026-08-02 note are history.
+
+> **CORRECTED 2026-08-02 (superseded 2026-12-19, see above).** `block` is **not** the physical group — it is the ORDINAL RANK of the
 > group among those the user occupies, because SINTRAN relocates overflow blocks. On the 201-user
 > pack this formula gives user 8 the numbers 0..255 then **1024..1067** where SINTRAN says
 > **256..299**. Also `user*8` must be `(user % 64)*8` for the within-group slot. The corrected
@@ -174,9 +185,23 @@ Full write-up with the raw captures:
 
 ## 6. Known gaps — do not guess these
 
-### 6.1 Block placement and relocation [SETTLED 2026-08-02 on live SINTRAN]
+### 6.1 Block placement [CORRECTED 2026-12-19]
 
-**There is no collision, and there never were two competing layouts.**
+**Block `n` of user `U` is at object-file pages `n*2048 + U*8 .. +7` (index group `4n + U div 64`).
+SINTRAN does not skip groups and does not move blocks.** Measured on lane 2 of nd-lang, on L (OBG7, OBG13)
+and on K (OBGK1, nd-lang commit 8b9885d22). Read in the SINTRAN L code: ROBJE 055607B-055611B, FINDX, and
+COBJE 061502B, which fills block 0 first, then block 1, and so on, taking the lowest free entry and
+setting word 16B := block << 12. A block placed anywhere else is invisible to SINTRAN (OBGK2, nd-lang
+commit bd9474b78). In this rule, user 8's block 1 is at pages 2112-2119, which is where the 201-user pack
+holds it today (group 4).
+
+Everything below in this section is the 2026-08-02 account, kept as history. It does NOT fit SINTRAN's
+formula. Which program wrote the group-2 and group-3 states it describes is NOT VALIDATED; the carve
+points to the old ndfs tool, since nothing in SINTRAN moves a block. The library keeps that old rule
+only as `NDFS_PLACEMENT_K_RECORD`, which nothing uses by default, and fsck repair R8 moves files placed
+that way.
+
+**(History, 2026-08-02:) There is no collision, and there never were two competing layouts.**
 
 First, the arithmetic. The "multi-user" formula this library used and the "multi-block"
 formula measured on a pack are the same expression:
@@ -227,11 +252,19 @@ had displaced that pack's overflow block, so rank happened to equal group number
 It needs the user's full set of occupied groups, so it is applied as a post-pass once the
 object file is loaded. All four ports now do this.
 
+**SETTLED 2026-12-20: the rank rule above is wrong.** Lane 2 S3FN1-S3FN2 (nd-lang 0eaab2174): F000-F512
+made (F512 in block 2), every block-1 file deleted; F512 is still `FILE 512` in LIST-FILES and
+FILE-STATISTICS. The rank would give 256. The number is `block*256 + entry` with the block from the
+position (`page / 2048`); word 16B agrees for anything SINTRAN made. Which of the two SINTRAN reads is
+not shown. ndfs-c's `assign_file_numbers` now uses the position.
+
 ### 6.3 What this library does on WRITE
 
-SINTRAN relocates; this library instead declines to place an overflow block in a group
-that is an existing user's home, so it never creates a layout needing relocation. That is
-stricter than SINTRAN and always safe.
+Default (`NDFS_PLACEMENT_SINTRAN`, 2026-12-19): SINTRAN's rule of 6.1. Block 0 is filled first, then
+block 1, and so on, and a new file takes the lowest free entry. Word 16B bits 15-12 get the block.
+Option `NDFS_PLACEMENT_K_RECORD`: the old rule (first free higher group, skipping other users' home
+groups). It is NOT what SINTRAN K or L does (measured OBGK1, nd-lang 8b9885d22). Files placed by it are
+listed and read, marked "SINTRAN cannot see this", and fsck repair R8 moves them.
 
 ### 6.4 Regression fixture
 

@@ -20,6 +20,7 @@
 #include <ndfs/object_entry.h>
 #include <ndfs/user_entry.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- Helpers ---- */
@@ -98,18 +99,32 @@ static int test_byte47_roundtrip(void)
 
 static int test_file_number_vector(void)
 {
-    /* F0500 on the live pack is owned by user 8, sits at physical position
-     * 18483, and SINTRAN reports it as FILE 307. The old flat model gave 51,
-     * owned by user 72 - a user that does not exist. */
-    TEST_ASSERT_EQUAL(307, ndfs_oe_compute_file_number(18483, 8));
+    /* Measured rule (nd-lang OBGK1 on SINTRAN K, OBG13 on L): block b of user
+     * u is object-file pages b*2048 + u*8 .. +7, and the file number is
+     * b*256 + the entry's place inside those 8 pages. */
+    TEST_ASSERT_EQUAL(0, ndfs_oe_compute_file_number(0, 0));
+    TEST_ASSERT_EQUAL(254, ndfs_oe_compute_file_number(7 * 32 + 30, 0));
+    TEST_ASSERT_EQUAL(256, ndfs_oe_compute_file_number(2048 * 32, 0));
+    TEST_ASSERT_EQUAL(275, ndfs_oe_compute_file_number(2112 * 32 + 19, 8));
 
-    /* Inside a user's FIRST block the number IS the offset, which is why the
-     * old model looked correct for years. */
+    /* Inside a user's FIRST block the number IS the offset. */
     TEST_ASSERT_EQUAL(0, ndfs_oe_compute_file_number(8 * 32, 1));
+
+    /* Edges: the highest user and the highest block (16 blocks, 0..15). */
+    TEST_ASSERT_EQUAL(0, ndfs_oe_compute_file_number(2040 * 32, 255));
+    TEST_ASSERT_EQUAL(4095,  /* the last file of the last block */
+        ndfs_oe_compute_file_number((15u * 2048u + 2040u + 7u) * 32u + 31u, 255));
+    /* Page 512 is user 64's first block under the measured rule. */
+    TEST_ASSERT_EQUAL(0, ndfs_oe_compute_file_number(64 * 8 * 32, 64));
 
     /* A position outside any of that user's blocks must report -1 rather than a
      * plausible wrong answer. */
     TEST_ASSERT(ndfs_oe_compute_file_number(8 * 32, 2) < 0);
+
+    /* F0500 at 18483 for user 8 is page 577: block 1 of user 8 under the OLD
+     * ndfs (K-record) rule, which SINTRAN K does not see (nd-lang OBGK2).
+     * Under the measured rule it belongs to no block of user 8. */
+    TEST_ASSERT(ndfs_oe_compute_file_number(18483, 8) < 0);
     return 0;
 }
 
@@ -431,6 +446,378 @@ static int test_take_drops_empty_blocks_and_refuses_used_ones(void)
     return 0;
 }
 
+/* ---- Where object block b of user u lives: page b*2048 + u*8 of the object file ----
+ * Measured on SINTRAN III VSX/500 L (lane 2 OBG7: block 1 of user 0 at page 2048, sub-index slot 4) and on
+ * SINTRAN III VSX/500 K (lane 2 OBGK1 on nd100x BIGDISK0-K-100.IMG: the same, groups 1-3 left empty; the pack as
+ * shipped has user 8's block 1 at page 2112); nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md
+ * sections 5 and 5c, commit 8b9885d22; carve TAOBL 145101B-145110B, ROBJE 055607B-055611B. */
+
+static uint32_t object_page_of(ndfs_filesystem_t *fs, const char *name, const char *user)
+{
+    ndfs_object_entry_t e;
+    if (ndfs_get_object_entry(fs, name, user, &e) != NDFS_OK) return 0xFFFFFFFFu;
+    return e.object_index / NDFS_ENTRIES_PER_PAGE;
+}
+
+static int test_block_one_is_at_page_b2048_plus_u8(void)
+{
+    ndfs_filesystem_t *fs = pack_with_block_one_in_use();       /* SYSTEM = user 0, F0256 first of block 1 */
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_EQUAL(0, object_page_of(fs, "F0000:DATA", "SYSTEM"));
+    TEST_ASSERT_EQUAL(2048, object_page_of(fs, "F0256:DATA", "SYSTEM"));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_user_eight_block_one_is_at_page_2112(void)
+{
+    ndfs_filesystem_t *fs = create_pack("U8", 20000);
+    ndfs_user_entry_t ue;
+    char path[64];
+    int i;
+    uint8_t byte = 0x41;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    /* Users 1..8 after SYSTEM; the eighth gets index 8. */
+    for (i = 1; i <= 8; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "USR%d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 2000));
+    }
+    TEST_ASSERT_OK(ndfs_get_user(fs, 8, &ue));
+    TEST_ASSERT_EQUAL(0, strcmp(ue.user_name, "USR8"));
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "USR8", 1, NULL));
+    for (i = 0; i <= NDFS_FILES_PER_OBJECT_BLOCK; i++) {
+        snprintf(path, sizeof(path), "USR8/G%04d:DATA", i);
+        TEST_ASSERT_OK(ndfs_write_file(fs, path, &byte, 1));
+    }
+    TEST_ASSERT_EQUAL(64, object_page_of(fs, "G0000:DATA", "USR8"));
+    TEST_ASSERT_EQUAL(2112, object_page_of(fs, "G0256:DATA", "USR8"));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_k_record_placement_is_still_there_as_an_option(void)
+{
+    /* The older rule from docs/NDFS-OBJECT-BLOCKS-SPEC.md section 6.1 (a block past block 0 in the first free
+     * higher group) is NOT what SINTRAN K or L does (OBGK1, nd-lang 8b9885d22); kept as an option, Ronny's decision
+     * 2026-12-19. With it, block 1 of user 0 goes to group 1, page 512. */
+    ndfs_filesystem_t *fs = create_pack("KREC", 6000);
+    int i;
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_set_object_block_placement(fs, NDFS_PLACEMENT_K_RECORD));
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "SYSTEM", 1, NULL));
+    for (i = 0; i <= NDFS_FILES_PER_OBJECT_BLOCK; i++) TEST_ASSERT_OK(put_file(fs, i));
+    TEST_ASSERT_EQUAL(512, object_page_of(fs, "F0256:DATA", "SYSTEM"));
+    TEST_ASSERT_EQUAL(NDFS_ERR_INVALID_ARG, ndfs_set_object_block_placement(fs, (ndfs_block_placement_t)7));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_block_one_entry_carries_its_block_in_word_16(void)
+{
+    /* Measured, lane 2 OBG7 (nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md): F161, file 255,
+     * has word 16B (bytes 32-33) = 0 and word 21B (bytes 34-35) = 377B; F162, file 256 and the first of block 1,
+     * has word 16B = 010000B (block 1 in bits 15-12) and word 21B = 0. SINTRAN's create sets word 16B := block << 12
+     * (s3fs-vs-ndfs-c-2026-12-19.md row 23). */
+    ndfs_filesystem_t *fs = pack_with_block_one_in_use();
+    ndfs_object_entry_t e;
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0255:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(0, e.file_type >> 4);
+    TEST_ASSERT_EQUAL(0xFF, e.disk_object_index & 0xFF);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0256:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(1, e.file_type >> 4);
+    TEST_ASSERT_EQUAL(0, e.disk_object_index & 0xFF);
+    ndfs_close(fs);
+    return 0;
+}
+
+/* A disc where the OLD ndfs placement put F0256 (the first file of block 1 of SYSTEM) in index group 1, page 512,
+ * as lane 2 OBGK2 prepared it. Returns the image bytes (free them) and leaves the pack closed. */
+static const uint8_t OLD_WAY_DATA[] = "PLACED THE OLD WAY";
+static uint8_t *old_way_image(size_t *out_n)
+{
+    ndfs_filesystem_t *fs = create_pack("OLDW", 6000);
+    uint8_t *img = NULL;
+    int i;
+    if (!fs) return NULL;
+    if (ndfs_set_object_block_placement(fs, NDFS_PLACEMENT_K_RECORD) != NDFS_OK
+        || ndfs_give_object_blocks(fs, "SYSTEM", 1, NULL) != NDFS_OK) { ndfs_close(fs); return NULL; }
+    for (i = 0; i < NDFS_FILES_PER_OBJECT_BLOCK; i++) {
+        if (put_file(fs, i) != NDFS_OK) { ndfs_close(fs); return NULL; }
+    }
+    if (ndfs_write_file(fs, "SYSTEM/F0256:DATA", OLD_WAY_DATA, sizeof(OLD_WAY_DATA)) != NDFS_OK
+        || object_page_of(fs, "F0256:DATA", "SYSTEM") != 512
+        || ndfs_to_buffer(fs, &img, out_n) != NDFS_OK) { ndfs_close(fs); return NULL; }
+    ndfs_close(fs);
+    return img;
+}
+
+static int test_old_way_file_is_listed_read_and_marked(void)
+{
+    /* SINTRAN K does not see such a file (OBGK2: FILE-STATISTICS and LIST-FILES print nothing for it). The library
+     * still lists and reads it, and marks it. Ronny's decision 2026-12-19 ("show + repair"). */
+    size_t n = 0;
+    uint8_t *img = old_way_image(&n);
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_object_entry_t e;
+    uint8_t *data = NULL;
+    size_t size = 0;
+
+    TEST_ASSERT_NOT_NULL(img);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(img, n, true, &fs));
+    free(img);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0256:DATA", "SYSTEM", &e));
+    TEST_ASSERT(e.sintran_cannot_see);
+    TEST_ASSERT_EQUAL(256, (int)e.file_number);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0000:DATA", "SYSTEM", &e));
+    TEST_ASSERT(!e.sintran_cannot_see);
+    TEST_ASSERT_OK(ndfs_read_file(fs, "SYSTEM/F0256:DATA", &data, &size));
+    TEST_ASSERT_EQUAL((int)sizeof(OLD_WAY_DATA), (int)size);
+    TEST_ASSERT(memcmp(data, OLD_WAY_DATA, size) == 0);
+    ndfs_free_data(data);
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_fsck_moves_an_old_way_file_where_sintran_looks(void)
+{
+    size_t n = 0, n2 = 0;
+    uint8_t *img = old_way_image(&n);
+    uint8_t *img2 = NULL;
+    ndfs_filesystem_t *fs = NULL, *fs2 = NULL;
+    ndfs_fsck_options_t o;
+    ndfs_fsck_result_t r;
+    ndfs_object_entry_t e;
+    uint8_t *data = NULL;
+    size_t size = 0;
+
+    TEST_ASSERT_NOT_NULL(img);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(img, n, false, &fs));
+    free(img);
+
+    /* The plain check names it. */
+    memset(&o, 0, sizeof(o));
+    TEST_ASSERT_OK(ndfs_fsck_ex(fs, &o, &r));
+    TEST_ASSERT(strstr(r.report, "SINTRAN cannot see") != NULL);
+    ndfs_fsck_result_free(&r);
+
+    /* The repair moves it to block 1 of user 0 the way SINTRAN places it: page 2048, entry 0. */
+    o.fix = true;
+    o.force = true;
+    TEST_ASSERT_OK(ndfs_fsck_ex(fs, &o, &r));
+    TEST_ASSERT(r.repairs >= 1);
+    ndfs_fsck_result_free(&r);
+
+    TEST_ASSERT_OK(ndfs_to_buffer(fs, &img2, &n2));
+    ndfs_close(fs);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(img2, n2, false, &fs2));
+    free(img2);
+
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs2, "F0256:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(2048u * 32u, e.object_index);
+    TEST_ASSERT(!e.sintran_cannot_see);
+    TEST_ASSERT_EQUAL(256, ndfs_oe_compute_file_number(e.object_index, 0));
+    TEST_ASSERT_EQUAL(1, e.file_type >> 4);
+    TEST_ASSERT_OK(ndfs_read_file(fs2, "SYSTEM/F0256:DATA", &data, &size));
+    TEST_ASSERT_EQUAL((int)sizeof(OLD_WAY_DATA), (int)size);
+    TEST_ASSERT(memcmp(data, OLD_WAY_DATA, size) == 0);
+    ndfs_free_data(data);
+
+    /* Nothing left to move, and the image checks clean. */
+    memset(&o, 0, sizeof(o));
+    TEST_ASSERT_OK(ndfs_fsck_ex(fs2, &o, &r));
+    TEST_ASSERT(strstr(r.report, "SINTRAN cannot see") == NULL);
+    if (r.verdict != NDFS_FSCK_CLEAN) printf("\n%s\n", r.report);   /* say why, on failure */
+    TEST_ASSERT_EQUAL(NDFS_FSCK_CLEAN, r.verdict);
+    ndfs_fsck_result_free(&r);
+    ndfs_close(fs2);
+    return 0;
+}
+
+/* ---- Edge cases of the measured placement (Ronny, 2026-12-19) ---- */
+
+static int test_highest_user_block_one_is_at_page_4088(void)
+{
+    /* User 255, block 1: 1*2048 + 255*8 = 4088 (index group 4*1 + 255/64 = 7, slot 63). */
+    ndfs_filesystem_t *fs = create_pack("U255", 30000);
+    ndfs_user_entry_t ue;
+    char name[16], path[64];
+    uint8_t byte = 0x41;
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    for (i = 1; i <= 255; i++) {
+        snprintf(name, sizeof(name), "U%d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 600));
+    }
+    TEST_ASSERT_OK(ndfs_get_user(fs, 255, &ue));
+    TEST_ASSERT_EQUAL(0, strcmp(ue.user_name, "U255"));
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "U255", 1, NULL));
+    for (i = 0; i <= NDFS_FILES_PER_OBJECT_BLOCK; i++) {
+        snprintf(path, sizeof(path), "U255/H%04d:DATA", i);
+        TEST_ASSERT_OK(ndfs_write_file(fs, path, &byte, 1));
+    }
+    TEST_ASSERT_EQUAL(2040, object_page_of(fs, "H0000:DATA", "U255"));
+    TEST_ASSERT_EQUAL(4088, object_page_of(fs, "H0256:DATA", "U255"));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_fsck_counts_block_one_object_page_in_the_quota(void)
+{
+    /* Row 27: block 1's object page is charged to its owner. fsck must count it too, or a plain pack with a second
+     * block in use reads as DAMAGED (pages_used one more than fsck's count). */
+    ndfs_filesystem_t *fs = pack_with_block_one_in_use();
+    ndfs_fsck_options_t o;
+    ndfs_fsck_result_t r;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(&o, 0, sizeof(o));
+    TEST_ASSERT_OK(ndfs_fsck_ex(fs, &o, &r));
+    if (r.verdict != NDFS_FSCK_CLEAN) printf("\n%s\n", r.report);
+    TEST_ASSERT_EQUAL(NDFS_FSCK_CLEAN, r.verdict);
+    ndfs_fsck_result_free(&r);
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_number_above_an_empty_block_comes_from_the_position(void)
+{
+    /* Measured, lane 2 S3FN1-S3FN2 (nd-lang, 2026-12-20): F000-F512 made (F512 in block 2), then every block-1
+     * file deleted: F512 is still FILE 512 in LIST-FILES and FILE-STATISTICS. The number is block*256 + entry with
+     * the block from the position - not the rank of the block among the user's used blocks (that gave 256). */
+    ndfs_filesystem_t *fs = create_pack("GAP", 6000);
+    ndfs_filesystem_t *fs2 = NULL;
+    ndfs_object_entry_t e;
+    uint8_t *img = NULL;
+    size_t n = 0;
+    char path[64];
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "SYSTEM", 2, NULL));
+    for (i = 0; i <= 2 * NDFS_FILES_PER_OBJECT_BLOCK; i++) TEST_ASSERT_OK(put_file(fs, i));
+    for (i = NDFS_FILES_PER_OBJECT_BLOCK; i < 2 * NDFS_FILES_PER_OBJECT_BLOCK; i++) {
+        snprintf(path, sizeof(path), "SYSTEM/F%04d:DATA", i);
+        TEST_ASSERT_OK(ndfs_delete_file(fs, path));
+    }
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0512:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(512, (int)e.file_number);
+    TEST_ASSERT_OK(ndfs_to_buffer(fs, &img, &n));
+    ndfs_close(fs);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(img, n, true, &fs2));     /* the load pass numbers it again */
+    free(img);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs2, "F0512:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(512, (int)e.file_number);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs2, "F0255:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(255, (int)e.file_number);
+    ndfs_close(fs2);
+    return 0;
+}
+
+static int test_block_fifteen_is_at_page_30720(void)
+{
+    /* The highest block a user can have (16 blocks, 0..15): block 15 of user 0 starts at 15*2048 = 30720. */
+    ndfs_filesystem_t *fs = create_pack("B15", 20000);
+    ndfs_object_entry_t e;
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "SYSTEM", 15, NULL));
+    for (i = 0; i <= 15 * NDFS_FILES_PER_OBJECT_BLOCK; i++) TEST_ASSERT_OK(put_file(fs, i));
+    TEST_ASSERT_EQUAL(30720, object_page_of(fs, "F3840:DATA", "SYSTEM"));
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F3840:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(3840, (int)e.file_number);
+    TEST_ASSERT_EQUAL(15, e.file_type >> 4);
+    TEST_ASSERT(!e.sintran_cannot_see);
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_old_and_new_on_one_disc_r8_takes_the_next_free_entry(void)
+{
+    /* A disc the old placement wrote (F0256 at page 512), then a file made the SINTRAN way: it takes block 1's
+     * first entry, page 2048, FILE 256 - SINTRAN's own choice, since it cannot see F0256. R8 then finds that entry
+     * taken and puts F0256 at the next free one, FILE 257, data kept. */
+    size_t n = 0;
+    uint8_t *img = old_way_image(&n);
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_fsck_options_t o;
+    ndfs_fsck_result_t r;
+    ndfs_object_entry_t e;
+    uint8_t byte = 0x42;
+    uint8_t *data = NULL;
+    size_t size = 0;
+
+    TEST_ASSERT_NOT_NULL(img);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(img, n, false, &fs));
+    free(img);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/NEWONE:DATA", &byte, 1));
+    TEST_ASSERT_EQUAL(2048u * 32u, (uint32_t)object_page_of(fs, "NEWONE:DATA", "SYSTEM") * 32u);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "NEWONE:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(256, (int)e.file_number);
+    TEST_ASSERT(!e.sintran_cannot_see);
+
+    memset(&o, 0, sizeof(o));
+    o.fix = true;
+    o.force = true;
+    TEST_ASSERT_OK(ndfs_fsck_ex(fs, &o, &r));
+    ndfs_fsck_result_free(&r);
+
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0256:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(2048u * 32u + 1u, e.object_index);
+    TEST_ASSERT(!e.sintran_cannot_see);
+    TEST_ASSERT_EQUAL(257, ndfs_oe_compute_file_number(e.object_index, 0));
+    TEST_ASSERT_OK(ndfs_read_file(fs, "SYSTEM/F0256:DATA", &data, &size));
+    TEST_ASSERT_EQUAL((int)sizeof(OLD_WAY_DATA), (int)size);
+    TEST_ASSERT(memcmp(data, OLD_WAY_DATA, size) == 0);
+    ndfs_free_data(data);
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "NEWONE:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(2048u * 32u, e.object_index);
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_no_free_page_for_a_new_object_page_changes_nothing(void)
+{
+    /* A disc too small for block 1's object page: the 257th file cannot be made, and the refusal must leave the
+     * free-page count as it was (no page half-taken by the sub-index or index page on the way). */
+    ndfs_filesystem_t *fs = create_pack("FULL", 900);
+    uint32_t before = 0, after = 0;
+    ndfs_object_entry_t e;
+    char path[64];
+    uint8_t byte = 0x43;
+    ndfs_error_t err = NDFS_OK;
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "SYSTEM", 1, NULL));
+    for (i = 0; i < NDFS_FILES_PER_OBJECT_BLOCK; i++) TEST_ASSERT_OK(put_file(fs, i));
+    /* Fill what is left with files of a second user, until the disc says no. FILL reserves little; its
+     * reservation grows on demand (the default), so only the disc can run out. */
+    TEST_ASSERT_OK(ndfs_add_user(fs, "FILL", 10));
+    for (i = 0; i < NDFS_FILES_PER_OBJECT_BLOCK && err == NDFS_OK; i++) {
+        snprintf(path, sizeof(path), "FILL/Z%04d:DATA", i);
+        err = ndfs_write_file(fs, path, &byte, 1);
+    }
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, err);
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &before));
+    /* The disc, not FILL's 256 entries, ran out (i < 256). The free count also holds the reserved blocks 1-6, which
+     * a new image leaves clear in the bit file and which are never handed out (fsck: "6 of the reserved blocks 0-6
+     * are not marked used"); measured here: 6 free when the disc said no. */
+    TEST_ASSERT(i < NDFS_FILES_PER_OBJECT_BLOCK);
+    if (before > 8) printf("free pages left: %u\n", (unsigned)before);
+    TEST_ASSERT(before <= 8);
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, put_file(fs, NDFS_FILES_PER_OBJECT_BLOCK));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &after));
+    TEST_ASSERT_EQUAL(before, after);
+    TEST_ASSERT(ndfs_get_object_entry(fs, "F0256:DATA", "SYSTEM", &e) != NDFS_OK);
+    ndfs_close(fs);
+    return 0;
+}
+
 void run_object_block_tests(void)
 {
     TEST_SUITE_BEGIN("Object Block Tests");
@@ -448,4 +835,16 @@ void run_object_block_tests(void)
     RUN_TEST(test_subindex_links_index_pages_as_indexed);
     RUN_TEST(test_delete_of_the_last_entry_gives_its_object_page_back);
     RUN_TEST(test_take_drops_empty_blocks_and_refuses_used_ones);
+    RUN_TEST(test_block_one_is_at_page_b2048_plus_u8);
+    RUN_TEST(test_user_eight_block_one_is_at_page_2112);
+    RUN_TEST(test_k_record_placement_is_still_there_as_an_option);
+    RUN_TEST(test_highest_user_block_one_is_at_page_4088);
+    RUN_TEST(test_fsck_counts_block_one_object_page_in_the_quota);
+    RUN_TEST(test_number_above_an_empty_block_comes_from_the_position);
+    RUN_TEST(test_block_fifteen_is_at_page_30720);
+    RUN_TEST(test_old_and_new_on_one_disc_r8_takes_the_next_free_entry);
+    RUN_TEST(test_no_free_page_for_a_new_object_page_changes_nothing);
+    RUN_TEST(test_block_one_entry_carries_its_block_in_word_16);
+    RUN_TEST(test_old_way_file_is_listed_read_and_marked);
+    RUN_TEST(test_fsck_moves_an_old_way_file_where_sintran_looks);
 }

@@ -86,20 +86,23 @@ typedef struct {
      * object_index is the raw PHYSICAL position (page*32 + slot) and is the
      * write-back key. The two coincide only inside a user's FIRST object block:
      * a user may own up to 16 blocks of 256 files, and block n sits at object
-     * file pages n*512 + user*8, so past the first block the physical position
-     * encodes both block and slot.
+     * file pages n*2048 + user*8 (measured, nd-lang OBGK1/OBG13), so past the
+     * first block the physical position encodes both block and slot.
      *
-     * Worked example from a verified pack: F0500 is FILE 307 owned by user 8,
-     * at physical position 18483. The old model reads that as file 18483&0xFF
-     * = 51 owned by 18483>>8 = 72 - a user that does not exist. Both wrong.
-     *
-     * Set by ndfs_oe_compute_file_number(); -1 (as 0xFFFFFFFF) is never stored
-     * here - callers get -1 from the function itself for a position outside the
-     * user's region.
+     * Set by ndfs_oe_compute_file_number(). An entry written by the OLD ndfs
+     * placement (block n at n*512 + user*8) has no number under that rule; it
+     * then gets its old-rule number and sintran_cannot_see is set.
      *
      * Doc: NDInsight SINTRAN/XMSG/DOC/NDFS-OBJECT-BLOCKS-DECODED-2026-08-01.md
      */
     uint32_t             file_number;
+    /**
+     * True when the entry sits where SINTRAN does not look for this user's
+     * files: written by the old ndfs placement (nd-lang OBGK2 showed SINTRAN K
+     * does not list such a file). The library still lists and reads it;
+     * ndfs_fsck_ex with repair moves it to the place SINTRAN uses.
+     */
+    bool                 sintran_cannot_see;
     char                 object_name[NDFS_NAME_MAX + 1];
     char                 type[NDFS_TYPE_MAX + 1];
     char                 user_name[NDFS_NAME_MAX + 1]; /**< Resolved at load time. */
@@ -158,11 +161,11 @@ void ndfs_oe_init(ndfs_object_entry_t *entry);
  * Convert a physical object-file position into the file number SINTRAN reports.
  *
  * A user's files live in up to 16 object blocks of 256 files each, and block n
- * occupies object-file pages n*512 + user*8 .. +7. The number the user sees is
- * therefore:
+ * occupies object-file pages n*2048 + user*8 .. +7 (measured on SINTRAN K and
+ * L, nd-lang OBGK1 and OBG13). The number the user sees is therefore:
  *
- *     block      = page / 512
- *     slot       = (page % 512 - user*8) * 32 + slot_in_page
+ *     block      = page / 2048
+ *     slot       = (page % 2048 - user*8) * 32 + slot_in_page
  *     fileNumber = block * 256 + slot
  *
  * Using the raw position instead is correct only for a user's first block.
@@ -175,6 +178,17 @@ void ndfs_oe_init(ndfs_object_entry_t *entry);
  *         wrong number.
  */
 int32_t ndfs_oe_compute_file_number(uint32_t object_index, uint32_t user_index);
+
+/**
+ * The file number under the OLD ndfs placement (block n at pages
+ * n*512 + user*8). This is NOT what SINTRAN K or L does (measured OBGK1,
+ * nd-lang 8b9885d22): SINTRAN does not see a block-1 file placed this way
+ * (OBGK2). Used only to read discs the old placement wrote, and by the
+ * NDFS_PLACEMENT_K_RECORD option.
+ *
+ * @return The per-user file number under the old rule, or -1.
+ */
+int32_t ndfs_oe_compute_file_number_k_record(uint32_t object_index, uint32_t user_index);
 
 #ifdef __cplusplus
 }
