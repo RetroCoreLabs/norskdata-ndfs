@@ -292,6 +292,17 @@ static int test_contiguous_write_allocates_and_frees_nothing(void)
 }
 
 /* Deleting a contiguous file must give the whole run back. */
+/* Files a user has in the object file (entries in use whose owner is user_index). */
+static size_t files_of_user(ndfs_filesystem_t *fs, uint8_t user_index)
+{
+    ndfs_object_entry_t *objs = NULL;
+    size_t count = 0, i, n = 0;
+    if (ndfs_get_object_entries(fs, &objs, &count) != NDFS_OK) return (size_t)-1;
+    for (i = 0; i < count; i++) if (objs[i].user_index == user_index) n++;
+    ndfs_free_object_entries(objs);
+    return n;
+}
+
 static int test_contiguous_delete_frees_the_whole_run(void)
 {
     ndfs_filesystem_t *fs = create_writable("CONTIG");
@@ -301,10 +312,15 @@ static int test_contiguous_delete_frees_the_whole_run(void)
     TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_before));
 
     TEST_ASSERT_OK(ndfs_create_contiguous_file(fs, "SYSTEM/GONE:DATA", 6));
+    TEST_ASSERT_EQUAL(1, files_of_user(fs, 0));                    /* GONE is SYSTEM's only file */
     TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/GONE:DATA"));
 
     TEST_ASSERT_OK(ndfs_get_free_pages(fs, &free_after));
-    TEST_ASSERT_EQUAL_UINT(free_before, free_after);
+    /* SINTRAN gives an object-file page back when its last entry is cleared (WOBJE, S3FS 056215B-056250B; lane 2
+     * OBG7 -> OBG9, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md: page 43246B freed, the owner's
+     * pages in use one lower). The image comes with the user's first object page already made, and this file is
+     * its only entry, so the delete frees that page too: one page more than before the write. */
+    TEST_ASSERT_EQUAL_UINT(free_before + 1, free_after);
 
     ndfs_close(fs);
     return 0;

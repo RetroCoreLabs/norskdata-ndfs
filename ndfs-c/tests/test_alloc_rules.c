@@ -431,10 +431,14 @@ static int test_quota_charges_index_and_object_pages(void)
     TEST_ASSERT_OK(ndfs_write_file(fs, "ALPHA/A1:DATA", one, sizeof(one)));
     TEST_ASSERT_EQUAL(1 + 1 + 1, used_of(fs, "ALPHA"));             /* data + index + object page */
 
+    /* The object page does NOT stay charged: SINTRAN gives an object-file page back when its last entry is cleared
+     * (WOBJE, S3FS 056215B-056250B, CUSED -1; lane 2 OBG7 -> OBG9, nd-lang
+     * docs/measurements/object-blocks-on-disc-2026-12-19.md: page 43246B freed, SYSTEM's pages in use 17098 -> 17097).
+     * A1 and Q1 are the only files of ALPHA and SYSTEM. */
     TEST_ASSERT_OK(ndfs_delete_file(fs, "ALPHA/A1:DATA"));
-    TEST_ASSERT_EQUAL(1, used_of(fs, "ALPHA"));                     /* the object page stays charged */
+    TEST_ASSERT_EQUAL(0, used_of(fs, "ALPHA"));
     TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/Q1:DATA"));
-    TEST_ASSERT_EQUAL(1, used_of(fs, "SYSTEM"));
+    TEST_ASSERT_EQUAL(0, used_of(fs, "SYSTEM"));
     ndfs_close(fs);
     return 0;
 }

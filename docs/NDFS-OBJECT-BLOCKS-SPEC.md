@@ -280,12 +280,19 @@ A grant that would pass 16 blocks is **refused outright, not clamped** — clamp
 caller believing it received what it asked for, and the shortfall would surface much later as a
 premature "user is full".
 
-### 7.2 Removing blocks has no SINTRAN equivalent
+### 7.2 Removing blocks: SINTRAN's TAKE-OBJECT-BLOCKS
 
-`take_object_blocks` exists only so a tool can undo its own grant on an image it is building.
-**No SINTRAN command removes object blocks**, and none was found while carving — consistent with
-the structure, since a file's number is derived from the block it sits in, so dropping a block
-would orphan every file in it. All ports refuse to lower the maximum below ACOBL, or below 1.
+This section used to say no SINTRAN command removes object blocks. That was wrong. SINTRAN III L has
+TAKE-OBJECT-BLOCKS (TAOBL/GIOBL, S3FS 145064B-145153B, carved in NDInsight
+`tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/144771-GIOBL`), measured
+on lane 2 (nd-lang `docs/measurements/object-blocks-on-disc-2026-12-19.md`, runs OBG5 and OBG6):
+
+- the maximum may not go below 1: error 174B, printed ILLEGAL PARAMETER;
+- a block above the new maximum that holds files: error 052B, printed USER HAS FILES, nothing written;
+- empty blocks above the new maximum: the allocated count drops with the maximum (OBG6: word 27B back to 0).
+
+`take_object_blocks` in ndfs-c does this (NDFS_ERR_OUT_OF_RANGE for 174B, NDFS_ERR_HAS_FILES for 052B). The
+Python, TypeScript and C# ports still refuse to go below the allocated count and are to follow.
 
 ### 7.3 The two limits, and why they must be distinguishable
 

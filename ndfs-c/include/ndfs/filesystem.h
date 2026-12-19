@@ -508,16 +508,13 @@ ndfs_error_t ndfs_give_object_blocks(ndfs_filesystem_t *fs, const char *user_nam
                                      uint32_t count, uint8_t *out_max);
 
 /**
- * Lower a user's object-block maximum.
+ * Lower a user's object-block maximum: SINTRAN's TAKE-OBJECT-BLOCKS.
  *
- * THIS HAS NO SINTRAN EQUIVALENT. No command to remove object blocks is
- * documented in the manuals, nor was one found while carving the kernel - which
- * is consistent with the structure, since a file's number is derived from the
- * block it sits in, so dropping a block would orphan every file in it. This
- * exists only so a tool can undo its own grant on an image it is building.
- *
- * The maximum can never fall below the number of blocks actually allocated, nor
- * below 1.
+ * As SINTRAN III L does it (TAOBL/GIOBL, S3FS 145064B-145153B, carved in NDInsight
+ * tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/144771-GIOBL; measured
+ * on lane 2, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md): the maximum may not go
+ * below 1; blocks above the new maximum must hold no files, and when they are empty the allocated
+ * count drops with the maximum. Nothing is written when it is refused.
  *
  * @param fs        The file system, opened read-write.
  * @param user_name User name, case-insensitive.
@@ -527,8 +524,10 @@ ndfs_error_t ndfs_give_object_blocks(ndfs_filesystem_t *fs, const char *user_nam
  * @return NDFS_OK on success.
  *         NDFS_ERR_NOT_FOUND      no such user.
  *         NDFS_ERR_INVALID_ARG    count below 1.
- *         NDFS_ERR_OUT_OF_RANGE   the reduction would drop the maximum below the
- *                                 allocated count, or below 1.
+ *         NDFS_ERR_OUT_OF_RANGE   the maximum would go below 1 (SINTRAN 174B,
+ *                                 ILLEGAL PARAMETER).
+ *         NDFS_ERR_HAS_FILES      a block above the new maximum holds files
+ *                                 (SINTRAN 052B, USER HAS FILES).
  *         NDFS_ERR_READ_ONLY      the file system is read-only.
  */
 ndfs_error_t ndfs_take_object_blocks(ndfs_filesystem_t *fs, const char *user_name,

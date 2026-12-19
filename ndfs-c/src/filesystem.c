@@ -1265,7 +1265,7 @@ static int allocate_user_object_slot(struct ndfs_filesystem *fs,
  * failure. The page index in the object-file index block is object_index/32;
  * for a user that maps to index-pointer slots user*8 .. user*8+7. */
 static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
-                                       uint32_t object_index)
+                                       uint32_t object_index, uint8_t owner_user)
 {
     ndfs_master_block_t *mb = &fs->master_block;
     uint32_t page_idx = object_index / NDFS_ENTRIES_PER_PAGE;
@@ -1274,10 +1274,10 @@ static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
     uint32_t blk;
     uint8_t *dp;
     ndfs_block_pointer_t newp;
-    /* The user who owns this directory page (8 pages per user, 64 users per index block). */
-    uint32_t owner_page = object_index / NDFS_ENTRIES_PER_PAGE;
-    uint32_t owner_user = (owner_page / NDFS_PAGES_PER_INDEX_BLOCK) * NDFS_USERS_PER_INDEX_BLOCK
-                        + (owner_page % NDFS_PAGES_PER_INDEX_BLOCK) / NDFS_PAGES_PER_OBJECT_BLOCK;
+    /* owner_user is the user the new entry belongs to, given by the caller. SINTRAN charges a new object-file page
+     * to that user (WOBJE 056033B, CUSED +1; nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 27). It was
+     * worked out here from the page's position (8 pages per user, 64 users per group), which names the wrong user for
+     * any block past block 0 (block 1 of user 0 in group 1 gave user 64), so that page was never charged. */
 
     if (!ndfs_bp_is_valid(&mb->object_file_ptr)) return 0;
 
@@ -1343,7 +1343,11 @@ static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
             if (!dp) return 0;
             memset(dp, 0, NDFS_PAGE_SIZE);
             newp.block_id = blk;
-            newp.type = NDFS_PTR_CONTIGUOUS;
+            /* An index page linked into the sub-index page is an INDEXED pointer (040000B in its first word), as
+             * SINTRAN's WINDX writes it (S3FS 052725B, BSET ONE 160) and as lane 2 shows it (nd-lang
+             * docs/measurements/object-blocks-on-disc-2026-12-19.md, OBG7: sub-index page 43245B, double word 4 =
+             * 040000 043244; s3fs-vs-ndfs-c-2026-12-19.md row 31). */
+            newp.type = NDFS_PTR_INDEXED;
             sub_page = write_page_ptr(fs, mb->object_file_ptr.block_id);
             ndfs_bp_to_bytes(&newp, sub_page, sub_idx * 4);
             sub_ptr = newp;
@@ -1361,7 +1365,7 @@ static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
     if (ndfs_bf_find_free_hint(&fs->bit_file, &blk) != NDFS_OK) return 0;
     ndfs_bf_mark_used(&fs->bit_file, blk);
     {
-        int owner_slot = find_user_by_index(fs, (uint8_t)owner_user);
+        int owner_slot = find_user_by_index(fs, owner_user);
         if (owner_slot >= 0) fs->users[owner_slot].pages_used++;
     }
     dp = write_page_ptr(fs, blk);
@@ -1721,7 +1725,7 @@ static ndfs_error_t create_new_file(struct ndfs_filesystem *fs,
         int alloc_err = allocate_user_object_slot(fs, &fs->users[user_slot], &obj_index);
         if (alloc_err != NDFS_OK) return alloc_err;
     }
-    if (ensure_object_dir_page(fs, obj_index) == 0) return NDFS_ERR_NO_SPACE;
+    if (ensure_object_dir_page(fs, obj_index, fs->users[user_slot].user_index) == 0) return NDFS_ERR_NO_SPACE;
 
     /* Allocate + write the data-block structure: plain Indexed for
      * <=512 pages, or SubIndexed (sub-index -> group index blocks -> data
@@ -2838,7 +2842,7 @@ ndfs_error_t ndfs_create_contiguous_file(ndfs_filesystem_t *fs,
         int alloc_err = allocate_user_object_slot(fs, user, &obj_index);
         if (alloc_err != NDFS_OK) return alloc_err;
     }
-    if (ensure_object_dir_page(fs, obj_index) == 0) return NDFS_ERR_NO_SPACE;
+    if (ensure_object_dir_page(fs, obj_index, user->user_index) == 0) return NDFS_ERR_NO_SPACE;
 
     /* The defining property: one run, no index block. ndfs_bf_find_free_range()
      * is the only allocator that can promise consecutive blocks -- the sparse
@@ -2869,6 +2873,49 @@ ndfs_error_t ndfs_create_contiguous_file(ndfs_filesystem_t *fs,
     register_contiguous_run(fs, user, obj_index, obj_name, file_type, start_block, pages, 0);
 
     return commit_writes(fs, NDFS_OK);
+}
+
+/* When the last entry of an object-file page is gone, SINTRAN gives the page back: WOBJE (S3FS 056215B-056250B)
+ * returns it to the bit file (RLPAG), lowers the owner's pages in use by one (CUSED -1) and clears its pointer in the
+ * object file's index (WINDX); the index and sub-index pages stay, and the unreserved-pages count is not touched.
+ * Lane 2, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md: OBG7 -> OBG12 (DELETE-FILE of the only file
+ * of block 1) freed page 43246B, cleared slot 0 of index page 43244B and took SYSTEM's pages in use from 17098 to
+ * 17097; s3fs-vs-ndfs-c-2026-12-19.md row 29. The page's bytes are left as they are (OBG6 shows the old entry still
+ * on the freed page). Returns 1 when the page was given back, 0 when it still holds an entry or has no pointer. */
+static int release_object_dir_page_if_empty(struct ndfs_filesystem *fs, uint32_t object_index, uint8_t owner)
+{
+    ndfs_master_block_t *mb = &fs->master_block;
+    uint32_t page_idx = object_index / NDFS_ENTRIES_PER_PAGE;
+    uint8_t *index_page = NULL;
+    uint32_t off = 0;
+    ndfs_block_pointer_t ptr;
+    size_t i;
+    int owner_slot;
+
+    for (i = 0; i < fs->object_count; i++) {
+        if (fs->objects[i].object_index / NDFS_ENTRIES_PER_PAGE == page_idx) return 0;
+    }
+    if (mb->object_file_ptr.type == NDFS_PTR_INDEXED) {
+        if (page_idx >= NDFS_MAX_OBJECT_FILE_PTRS) return 0;
+        index_page = write_page_ptr(fs, mb->object_file_ptr.block_id);
+        off = page_idx * 4;
+    } else if (mb->object_file_ptr.type == NDFS_PTR_SUBINDEXED) {
+        uint8_t *sub_page = write_page_ptr(fs, mb->object_file_ptr.block_id);
+        ndfs_block_pointer_t sub_ptr;
+        if (!sub_page) return 0;
+        sub_ptr = ndfs_bp_from_bytes(sub_page, (page_idx / NDFS_MAX_OBJECT_FILE_PTRS) * 4);
+        if (!ndfs_bp_is_valid(&sub_ptr)) return 0;
+        index_page = write_page_ptr(fs, sub_ptr.block_id);
+        off = (page_idx % NDFS_MAX_OBJECT_FILE_PTRS) * 4;
+    }
+    if (!index_page) return 0;
+    ptr = ndfs_bp_from_bytes(index_page, off);
+    if (!ndfs_bp_is_valid(&ptr)) return 0;
+    ndfs_bf_mark_free(&fs->bit_file, ptr.block_id);
+    memset(index_page + off, 0, 4);
+    owner_slot = find_user_by_index(fs, owner);
+    if (owner_slot >= 0 && fs->users[owner_slot].pages_used > 0) fs->users[owner_slot].pages_used--;
+    return 1;
 }
 
 ndfs_error_t ndfs_delete_file(ndfs_filesystem_t *fs, const char *path)
@@ -2920,7 +2967,7 @@ ndfs_error_t ndfs_delete_file(ndfs_filesystem_t *fs, const char *path)
         }
         fs->object_count--;
 
-        write_object_page(fs, freed_index);
+        if (!release_object_dir_page_if_empty(fs, freed_index, owner)) write_object_page(fs, freed_index);
         write_user_page(fs, owner);
         write_bit_file(fs);
     }
@@ -3759,6 +3806,7 @@ ndfs_error_t ndfs_take_object_blocks(ndfs_filesystem_t *fs, const char *user_nam
     int slot;
     int32_t new_max;
     ndfs_error_t err;
+    uint8_t old_alloc;
 
     if (!fs || !user_name) return NDFS_ERR_NULL_PTR;
     if (fs->read_only) return NDFS_ERR_READ_ONLY;
@@ -3769,17 +3817,34 @@ ndfs_error_t ndfs_take_object_blocks(ndfs_filesystem_t *fs, const char *user_nam
 
     new_max = (int32_t)fs->users[slot].max_object_blocks - (int32_t)count;
 
-    /* Never below the blocks actually allocated - those hold files, and a file's
-     * number is derived from the block it sits in, so removing one would orphan
-     * every file in it. Never below one either. */
-    if (new_max < (int32_t)fs->users[slot].allocated_object_blocks) return NDFS_ERR_OUT_OF_RANGE;
+    /* TAKE-OBJECT-BLOCKS as SINTRAN does it (TAOBL/GIOBL, S3FS 145064B-145153B, NDInsight
+     * tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/144771-GIOBL): below one block is
+     * error 174B (ILLEGAL PARAMETER on lane 2, OBG5); then, while the allocated count is above the new maximum, the
+     * top allocated block must be empty (else 052B, USER HAS FILES on lane 2, OBG6, and nothing is written) and the
+     * allocated count drops with it (OBG6: after DELETE-FILE of the only file of block 1, TAKE left word 27B at 0).
+     * SINTRAN tests "empty" on the block's 8 object-file index pointers (FINDX); this library tests it on the user's
+     * entries, which is the same once an emptied object-file page is given back (release_object_dir_page_if_empty);
+     * the index pointers are not used here because where a block past block 0 lies is not settled (nd-lang
+     * object-blocks-on-disc-2026-12-19.md section 5). */
     if (new_max < 1) return NDFS_ERR_OUT_OF_RANGE;
+    old_alloc = fs->users[slot].allocated_object_blocks;
+    {
+        uint32_t group, in_use = 0;
+        for (group = 0; group < NDFS_MAX_OBJECT_FILE_PTRS; group++) {
+            if (user_uses_group(fs, fs->users[slot].user_index, group)) in_use++;
+        }
+        if (in_use > (uint32_t)new_max) return NDFS_ERR_HAS_FILES;
+    }
+    if (fs->users[slot].allocated_object_blocks > (uint8_t)new_max) {
+        fs->users[slot].allocated_object_blocks = (uint8_t)new_max;
+    }
 
     fs->users[slot].max_object_blocks = (uint8_t)new_max;
 
     err = write_user_page(fs, fs->users[slot].user_index);
     if (err != NDFS_OK) {
         fs->users[slot].max_object_blocks = (uint8_t)(new_max + (int32_t)count);
+        fs->users[slot].allocated_object_blocks = old_alloc;
         return err;
     }
 
@@ -4767,7 +4832,7 @@ static ndfs_error_t fsck_recover_run(struct ndfs_filesystem *fs, int user_slot,
         int alloc_err = allocate_user_object_slot(fs, user, &obj_index);
         if (alloc_err != NDFS_OK) return (ndfs_error_t)alloc_err;
     }
-    if (ensure_object_dir_page(fs, obj_index) == 0) return NDFS_ERR_NO_SPACE;
+    if (ensure_object_dir_page(fs, obj_index, user->user_index) == 0) return NDFS_ERR_NO_SPACE;
 
     register_contiguous_run(fs, user, obj_index, name, "DATA", start, pages,
                             pages * (uint32_t)NDFS_PAGE_SIZE);

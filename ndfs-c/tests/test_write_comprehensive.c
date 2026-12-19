@@ -144,6 +144,17 @@ static int test_overwrite_file(void)
 
 /* ---- Delete and reclaim space ---- */
 
+/* Files a user has in the object file (entries in use whose owner is user_index). */
+static size_t files_of_user(ndfs_filesystem_t *fs, uint8_t user_index)
+{
+    ndfs_object_entry_t *objs = NULL;
+    size_t count = 0, i, n = 0;
+    if (ndfs_get_object_entries(fs, &objs, &count) != NDFS_OK) return (size_t)-1;
+    for (i = 0; i < count; i++) if (objs[i].user_index == user_index) n++;
+    ndfs_free_object_entries(objs);
+    return n;
+}
+
 static int test_delete_reclaims_space(void)
 {
     ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_FLOPPY_360KB, "DELSPACE");
@@ -154,6 +165,7 @@ static int test_delete_reclaims_space(void)
     memset(buf, 0xAA, sizeof(buf));
 
     ndfs_get_free_pages(fs, &free_before);
+    TEST_ASSERT_EQUAL(0, files_of_user(fs, 0));
 
     TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/TEMP:DATA", buf, sizeof(buf)));
     ndfs_get_free_pages(fs, &free_after_write);
@@ -161,7 +173,11 @@ static int test_delete_reclaims_space(void)
 
     TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/TEMP:DATA"));
     ndfs_get_free_pages(fs, &free_after_delete);
-    TEST_ASSERT_EQUAL(free_before, free_after_delete);
+    /* SINTRAN gives an object-file page back when its last entry is cleared (WOBJE, S3FS 056215B-056250B; lane 2
+     * OBG7 -> OBG9, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md: page 43246B freed, the owner's
+     * pages in use one lower). The image comes with the user's first object page already made, and this file is
+     * its only entry, so the delete frees that page too: one page more than before the write. */
+    TEST_ASSERT_EQUAL(free_before + 1, free_after_delete);
 
     ndfs_close(fs);
     return 0;
@@ -635,6 +651,7 @@ static int test_write_delete_cycle(void)
 
     TEST_ASSERT_NOT_NULL(fs);
     ndfs_get_free_pages(fs, &free_start);
+    TEST_ASSERT_EQUAL(0, files_of_user(fs, 0));
 
     for (i = 0; i < 10; i++) {
         char path[64];
@@ -647,7 +664,11 @@ static int test_write_delete_cycle(void)
     }
 
     ndfs_get_free_pages(fs, &free_end);
-    TEST_ASSERT_EQUAL(free_start, free_end);
+    /* SINTRAN gives an object-file page back when its last entry is cleared (WOBJE, S3FS 056215B-056250B; lane 2
+     * OBG7 -> OBG9, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md: page 43246B freed, the owner's
+     * pages in use one lower). The image comes with the user's first object page already made, and each file is
+     * its only entry, so every delete frees the page and the next write makes it again: one page more than before the write. */
+    TEST_ASSERT_EQUAL(free_start + 1, free_end);
 
     ndfs_close(fs);
     return 0;
@@ -1232,6 +1253,7 @@ static int test_subindexed_delete_frees_all_blocks(void)
     fill_nonzero_pattern(data, size, 8);
 
     ndfs_get_free_pages(fs, &free_before);
+    TEST_ASSERT_EQUAL(0, files_of_user(fs, 0));
     TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/DELBIG:DATA", data, size));
     ndfs_get_free_pages(fs, &free_after_write);
     TEST_ASSERT(free_after_write < free_before);
@@ -1241,7 +1263,11 @@ static int test_subindexed_delete_frees_all_blocks(void)
 
     /* Every data block, every group index block, and the sub-index block
      * itself must come back -- not just the data blocks. */
-    TEST_ASSERT_EQUAL(free_before, free_after_delete);
+    /* SINTRAN gives an object-file page back when its last entry is cleared (WOBJE, S3FS 056215B-056250B; lane 2
+     * OBG7 -> OBG9, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md: page 43246B freed, the owner's
+     * pages in use one lower). The image comes with the user's first object page already made, and this file is
+     * its only entry, so the delete frees that page too: one page more than before the write. */
+    TEST_ASSERT_EQUAL(free_before + 1, free_after_delete);
 
     free(data);
     ndfs_close(fs);
@@ -1273,6 +1299,7 @@ static int test_subindexed_overwrite_no_leak(void)
 
     used_baseline = get_user_pages_used(fs, "SYSTEM");
     ndfs_get_free_pages(fs, &free_baseline);
+    TEST_ASSERT_EQUAL(0, files_of_user(fs, 0));
 
     /* Create as SubIndexed. */
     TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/LEAKBIG:DATA", v1, size));
@@ -1293,8 +1320,12 @@ static int test_subindexed_overwrite_no_leak(void)
     /* Back to exactly the pre-write baseline: no leaked quota pages, and
      * every block (data + both overwrite's worth of structural pages)
      * reclaimed on disk. */
-    TEST_ASSERT_EQUAL(used_baseline, used_after_delete);
-    TEST_ASSERT_EQUAL(free_baseline, free_after_delete);
+    /* SINTRAN gives an object-file page back when its last entry is cleared (WOBJE, S3FS 056215B-056250B; lane 2
+     * OBG7 -> OBG9, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md: page 43246B freed, the owner's
+     * pages in use one lower). The image comes with the user's first object page already made, and this file is
+     * its only entry, so the delete frees that page too: one page more free and one page less charged than before the write. */
+    TEST_ASSERT_EQUAL(used_baseline - 1, used_after_delete);
+    TEST_ASSERT_EQUAL(free_baseline + 1, free_after_delete);
 
     free(v1);
     free(v2);
@@ -1792,6 +1823,7 @@ static int test_quota_delete_refunds_exactly(void)
     fill_nonzero_pattern(data + (size_t)2 * NDFS_PAGE_SIZE, NDFS_PAGE_SIZE, 44);
 
     used_before = get_user_pages_used(fs, "SYSTEM");
+    TEST_ASSERT_EQUAL(0, files_of_user(fs, 0));
     TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/DELREF:DATA", data, size));
     used_after_create = get_user_pages_used(fs, "SYSTEM");
     TEST_ASSERT(used_after_create > used_before);
@@ -1799,7 +1831,11 @@ static int test_quota_delete_refunds_exactly(void)
     TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/DELREF:DATA"));
     used_after_delete = get_user_pages_used(fs, "SYSTEM");
 
-    TEST_ASSERT_EQUAL(used_before, used_after_delete);
+    /* SINTRAN gives an object-file page back when its last entry is cleared (WOBJE, S3FS 056215B-056250B; lane 2
+     * OBG7 -> OBG9, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md: page 43246B freed, the owner's
+     * pages in use one lower). The image comes with the user's first object page already made, and this file is
+     * its only entry, so the delete frees that page too: one page less charged than before the write. */
+    TEST_ASSERT_EQUAL(used_before - 1, used_after_delete);
 
     free(data);
     ndfs_close(fs);

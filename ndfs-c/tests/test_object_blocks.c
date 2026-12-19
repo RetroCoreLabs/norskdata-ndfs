@@ -210,8 +210,9 @@ static int test_take_refuses_to_orphan_files(void)
     TEST_ASSERT_OK(ndfs_get_object_block_info(fs, "SYSTEM", &info));
     TEST_ASSERT_EQUAL(2, info.allocated_object_blocks);
 
-    /* Dropping the maximum to 1 would strand the files in block 1. */
-    TEST_ASSERT_EQUAL(NDFS_ERR_OUT_OF_RANGE,
+    /* Dropping the maximum to 1 would strand the files in block 1: refused with "user has files", as SINTRAN does
+     * (TAOBL error 052B, S3FS 145064B-145153B; lane 2 OBG6 printed USER HAS FILES), not "out of range". */
+    TEST_ASSERT_EQUAL(NDFS_ERR_HAS_FILES,
                       ndfs_take_object_blocks(fs, "SYSTEM", 3, NULL));
 
     /* Down to the allocated count is fine. */
@@ -316,6 +317,120 @@ static int test_file_numbers_are_contiguous_across_the_boundary(void)
     return 0;
 }
 
+/* ---- Measured on SINTRAN III L (lane 2, nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md) and read in
+ * the S3FS carve (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs, GIOBL/TAOBL, WINDX,
+ * WOBJE; nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md rows 29 and 31). ---- */
+
+/* SYSTEM's file F0256 is the first and only file of its block 1, on a pack given 3 more blocks. */
+static ndfs_filesystem_t *pack_with_block_one_in_use(void)
+{
+    ndfs_filesystem_t *fs = create_pack("BLK1", 6000);
+    int i;
+    if (!fs) return NULL;
+    if (ndfs_give_object_blocks(fs, "SYSTEM", 3, NULL) != NDFS_OK) { ndfs_close(fs); return NULL; }
+    for (i = 0; i <= NDFS_FILES_PER_OBJECT_BLOCK; i++) {
+        if (put_file(fs, i) != NDFS_OK) { ndfs_close(fs); return NULL; }
+    }
+    return fs;
+}
+
+static uint32_t system_pages_used(const ndfs_filesystem_t *fs)
+{
+    ndfs_user_entry_t ue;
+    if (ndfs_get_user(fs, 0, &ue) != NDFS_OK) return 0xFFFFFFFFu;
+    return ue.pages_used;
+}
+
+static int test_subindex_links_index_pages_as_indexed(void)
+{
+    /* Row 31: an index page linked into the object file's sub-index page has an INDEXED pointer (bit 14 of its
+     * first word, 040000B), as WINDX writes it (BSET ONE 160 at 052725B) and as the disc shows (OBG7: sub-index
+     * page 43245B, double word 4 = 040000 043244). */
+    ndfs_filesystem_t *fs = pack_with_block_one_in_use();
+    const ndfs_master_block_t *mb = NULL;
+    uint8_t page[NDFS_PAGE_SIZE];
+    int k, linked = 0;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_get_master_block(fs, &mb));
+    TEST_ASSERT_EQUAL(NDFS_PTR_SUBINDEXED, mb->object_file_ptr.type);
+    TEST_ASSERT_OK(ndfs_read_disk_page(fs, mb->object_file_ptr.block_id, page));
+    for (k = 0; k < 512; k++) {
+        ndfs_block_pointer_t q = ndfs_bp_from_bytes(page, (size_t)k * 4);
+        if (!ndfs_bp_is_valid(&q)) continue;
+        linked++;
+        TEST_ASSERT_EQUAL(NDFS_PTR_INDEXED, q.type);
+        TEST_ASSERT_EQUAL(0x40, page[k * 4]);          /* 040000B in the first word */
+    }
+    TEST_ASSERT(linked >= 2);                          /* the old index page and the new one */
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_delete_of_the_last_entry_gives_its_object_page_back(void)
+{
+    /* Row 27: a new object-file page is charged to the user whose entry it holds (WOBJE 056033B, CUSED +1); lane 2
+     * OBG7: F162, the first file of SYSTEM's block 1, took three pages (object page, index page, sub-index page) and
+     * SYSTEM's pages in use went 17097 -> 17098, so only the object page is charged.
+     * Row 29: when the last entry of an object-file page is cleared, the page goes back to the free map and is no
+     * longer charged (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9: page 43246B freed, 17098 -> 17097).
+     * c = what one file of this size costs, from deleting F0010 in block 0, whose object page keeps other entries. */
+    ndfs_filesystem_t *fs = create_pack("BLK1", 6000);
+    uint32_t fA = 0, fB = 0, fC = 0, fD = 0, uA, uB, uC, uD, c;
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "SYSTEM", 3, NULL));
+    for (i = 0; i < NDFS_FILES_PER_OBJECT_BLOCK; i++) TEST_ASSERT_OK(put_file(fs, i));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &fA)); uA = system_pages_used(fs);
+    TEST_ASSERT_OK(put_file(fs, NDFS_FILES_PER_OBJECT_BLOCK));            /* F0256, block 1 */
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &fB)); uB = system_pages_used(fs);
+    TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/F0010:DATA"));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &fC)); uC = system_pages_used(fs);
+    c = fC - fB;
+    TEST_ASSERT(c >= 1);
+    TEST_ASSERT_EQUAL(uB - c, uC);
+    (void)fA;
+
+    TEST_ASSERT_EQUAL(uA + c + 1, uB);                                    /* row 27 */
+
+    TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/F0256:DATA"));
+    TEST_ASSERT_OK(ndfs_get_free_pages(fs, &fD)); uD = system_pages_used(fs);
+    TEST_ASSERT_EQUAL(fC + c + 1, fD);                                    /* row 29 */
+    TEST_ASSERT_EQUAL(uC - (c + 1), uD);
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_take_drops_empty_blocks_and_refuses_used_ones(void)
+{
+    /* GIOBL/TAOBL: TAKE lowers the maximum; while the allocated count is above it, the top allocated block must be
+     * empty (else 052B, which SINTRAN prints as USER HAS FILES, and nothing is written) and the allocated count drops
+     * with it. Lane 2 OBG6: TAKE SYSTEM,1 with F162 in block 1 printed USER HAS FILES; after DELETE-FILE F162 the
+     * same TAKE left user entry word 27B at 0 (maximum 1, allocated 1). */
+    ndfs_filesystem_t *fs = pack_with_block_one_in_use();
+    ndfs_object_block_info_t info;
+    uint8_t new_max = 0;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_EQUAL(NDFS_ERR_HAS_FILES, ndfs_take_object_blocks(fs, "SYSTEM", 3, NULL));
+    TEST_ASSERT_OK(ndfs_get_object_block_info(fs, "SYSTEM", &info));
+    TEST_ASSERT_EQUAL(4, info.max_object_blocks);       /* nothing written */
+    TEST_ASSERT_EQUAL(2, info.allocated_object_blocks);
+
+    TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/F0256:DATA"));
+    TEST_ASSERT_OK(ndfs_take_object_blocks(fs, "SYSTEM", 3, &new_max));
+    TEST_ASSERT_EQUAL(1, new_max);
+    TEST_ASSERT_OK(ndfs_get_object_block_info(fs, "SYSTEM", &info));
+    TEST_ASSERT_EQUAL(1, info.max_object_blocks);
+    TEST_ASSERT_EQUAL(1, info.allocated_object_blocks);
+
+    /* Below one block: refused (TAOBL error 174B, ILLEGAL PARAMETER on lane 2 OBG5). */
+    TEST_ASSERT_EQUAL(NDFS_ERR_OUT_OF_RANGE, ndfs_take_object_blocks(fs, "SYSTEM", 1, NULL));
+    ndfs_close(fs);
+    return 0;
+}
+
 void run_object_block_tests(void)
 {
     TEST_SUITE_BEGIN("Object Block Tests");
@@ -330,4 +445,7 @@ void run_object_block_tests(void)
     RUN_TEST(test_creating_file_257_allocates_a_second_block);
     RUN_TEST(test_soft_limit_is_distinguishable_from_the_hard_one);
     RUN_TEST(test_file_numbers_are_contiguous_across_the_boundary);
+    RUN_TEST(test_subindex_links_index_pages_as_indexed);
+    RUN_TEST(test_delete_of_the_last_entry_gives_its_object_page_back);
+    RUN_TEST(test_take_drops_empty_blocks_and_refuses_used_ones);
 }
