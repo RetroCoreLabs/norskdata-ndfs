@@ -3648,6 +3648,32 @@ ndfs_error_t ndfs_set_file_dates(ndfs_filesystem_t *fs, const char *path,
     return commit_writes(fs, write_object_page(fs, fs->objects[idx].object_index));
 }
 
+ndfs_error_t ndfs_update_object(ndfs_filesystem_t *fs, const char *path,
+                                const ndfs_object_update_t *update)
+{
+    int idx;
+    ndfs_object_entry_t *o;
+
+    if (!fs || !path || !update) return NDFS_ERR_NULL_PTR;
+    if (update->fields & ~NDFS_OBJ_ALL_FIELDS) return NDFS_ERR_INVALID_ARG;
+    if ((update->fields & NDFS_OBJ_ACCESS) && (update->access_bits & 0x8000u))
+        return NDFS_ERR_INVALID_ARG;
+    if (fs->read_only) return NDFS_ERR_READ_ONLY;
+
+    idx = find_object(fs, path);
+    if (idx < 0) return NDFS_ERR_NOT_FOUND;
+    o = &fs->objects[idx];
+
+    if (update->fields & NDFS_OBJ_ACCESS)           o->access_bits = update->access_bits;
+    if (update->fields & NDFS_OBJ_FILE_TYPE_FLAGS)  o->file_type_flags = update->file_type_flags;
+    if (update->fields & NDFS_OBJ_TOTAL_OPEN_COUNT) o->total_open_count = update->total_open_count;
+    if (update->fields & NDFS_OBJ_DATE_CREATED)     o->date_created = update->date_created;
+    if (update->fields & NDFS_OBJ_LAST_READ)        o->last_read_date = update->last_read_date;
+    if (update->fields & NDFS_OBJ_LAST_WRITE)       o->last_write_date = update->last_write_date;
+    /* Only this file's object entry changes. */
+    return commit_writes(fs, write_object_page(fs, o->object_index));
+}
+
 ndfs_error_t ndfs_get_metadata(const ndfs_filesystem_t *fs, const char *path,
                                ndfs_file_entry_t *out_entry)
 {

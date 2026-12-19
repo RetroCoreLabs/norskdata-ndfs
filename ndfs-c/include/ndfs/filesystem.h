@@ -597,6 +597,36 @@ ndfs_error_t ndfs_set_file_access(ndfs_filesystem_t *fs, const char *path,
 ndfs_error_t ndfs_set_file_dates(ndfs_filesystem_t *fs, const char *path,
                                  uint32_t created, uint32_t read, uint32_t written);
 
+/* Field bits of ndfs_object_update_t.fields: which words ndfs_update_object writes. */
+#define NDFS_OBJ_ACCESS            0x0001u /**< access_bits, offset 26 (15 bits). */
+#define NDFS_OBJ_FILE_TYPE_FLAGS   0x0002u /**< file_type_flags, offset 28. */
+#define NDFS_OBJ_TOTAL_OPEN_COUNT  0x0004u /**< total_open_count, offset 38. */
+#define NDFS_OBJ_DATE_CREATED      0x0008u /**< date_created, offset 40. */
+#define NDFS_OBJ_LAST_READ         0x0010u /**< last_read_date, offset 44. */
+#define NDFS_OBJ_LAST_WRITE        0x0020u /**< last_write_date, offset 48. */
+#define NDFS_OBJ_ALL_FIELDS        0x003Fu
+
+/** The object-entry words a host may set on a file; only those named in fields are written. */
+typedef struct {
+    uint32_t fields;            /**< NDFS_OBJ_* bits. */
+    uint16_t access_bits;
+    uint16_t file_type_flags;
+    uint16_t total_open_count;
+    uint32_t date_created;      /**< Packed ND timestamp; 0 is written as 0 ("never"). */
+    uint32_t last_read_date;
+    uint32_t last_write_date;
+} ndfs_object_update_t;
+
+/**
+ * Write the named words of a file's object entry and persist the change. Unlike
+ * ndfs_set_file_dates, a date of 0 is written. Every other word of the entry is kept.
+ * @param path  File path "USER/NAME:TYPE".
+ * @return NDFS_OK, NDFS_ERR_NULL_PTR, NDFS_ERR_READ_ONLY, NDFS_ERR_NOT_FOUND, or
+ *         NDFS_ERR_INVALID_ARG (a field bit not defined above, or an access word over 15 bits).
+ */
+ndfs_error_t ndfs_update_object(ndfs_filesystem_t *fs, const char *path,
+                                const ndfs_object_update_t *update);
+
 /* ── Bitmap queries ──────────────────────────────────────────────── */
 
 bool ndfs_is_block_used(const ndfs_filesystem_t *fs, uint32_t block_id);
