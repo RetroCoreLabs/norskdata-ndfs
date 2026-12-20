@@ -139,7 +139,9 @@ class TestDeleteFreesBlocks:
 
         ndfs.delete_file("SYSTEM/TODEL:DATA")
         free_after_delete = ndfs.get_free_pages()
-        assert free_after_delete == free_before
+        # One page more than before: the file was the user's only one, so its object page is now empty and
+        # SINTRAN gives it back (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+        assert free_after_delete == free_before + 1
 
     def test_delete_nonexistent_raises(self):
         ndfs = _make_fs()
@@ -157,7 +159,9 @@ class TestDeleteFreesBlocks:
 
         ndfs.delete_file("SYSTEM/TEMP:DATA")
         used_after_delete = ndfs.get_user(0).pages_used
-        assert used_after_delete == used_before
+        # One page less than before: the file was the user's only one, so its object page is now empty and
+        # SINTRAN stops charging it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+        assert used_after_delete == used_before - 1
 
 
 class TestRename:
@@ -234,7 +238,9 @@ class TestSparseQuotaAccounting:
         ndfs.delete_file("SYSTEM/MIXED2:DAT")
 
         used_after = ndfs.get_user(0).pages_used
-        assert used_after == used_before, "delete must refund exactly what create charged"
+        # One page less than before: the file was the user's only one, so its object page is now empty and
+        # SINTRAN stops charging it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+        assert used_after == used_before - 1, "delete refunds what create charged, and the emptied object page"
 
     def test_overwrite_grow_then_shrink_tracks_real_page_count(self):
         # Previously the update-file path never adjusted pages_used at all

@@ -100,12 +100,19 @@ def test_file_number_matches_the_live_machine():
         F0250 -> FILE 190   physical 2238
         F0500 -> FILE 307   physical 18483
 
-    F0500 is the important one: it is in the user's SECOND object block, and the
-    old model reads its physical position 18483 as file 51 owned by user 72.
+    F0500 is the important one: it is in the user's SECOND object block.
+
+    CORRECTED 2026-12-20: F0500 is at 67635, not 18483. Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. 18483 (page 577) is
+    where the OLD ndfs placement would put it; SINTRAN K does not see a file there (nd-lang OBGK2), and the measured
+    rule gives it no number, while the old rule still reads it as 307.
     """
+    from ndfs.object_entry import compute_file_number_k_record
+
     assert compute_file_number(2056, 8) == 8
     assert compute_file_number(2238, 8) == 190
-    assert compute_file_number(18483, 8) == 307
+    assert compute_file_number(67635, 8) == 307
+    assert compute_file_number(18483, 8) == -1
+    assert compute_file_number_k_record(18483, 8) == 307
 
 
 def test_file_number_rejects_a_position_outside_the_user():
@@ -133,10 +140,11 @@ def test_file_number_crosses_the_block_boundary_contiguously():
     assert numbers == list(range(3 * FILES_PER_OBJECT_BLOCK))
 
 
-def test_block_placement_stride_is_one_index_block():
-    """Block n sits at n*512 + user*8 - the placement measured on the pack.
+def test_block_placement_stride_is_four_index_blocks():
+    """Block n sits at n*2048 + user*8 - the placement read off the pack.
 
-    BIGMAN (user 8) had entries on pages 64-71 and 576-583.
+    CORRECTED 2026-12-20: Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. The earlier record of pages 576-583 is not what
+    the pack holds.
     """
     first_page_block0 = ObjectFile.physical_slot(8, 0, 0) // ENTRIES_PER_PAGE
     first_page_block1 = ObjectFile.physical_slot(8, 1, 0) // ENTRIES_PER_PAGE
@@ -145,9 +153,9 @@ def test_block_placement_stride_is_one_index_block():
 
     assert first_page_block0 == 64
     assert last_page_block0 == 71
-    assert first_page_block1 == 576
-    assert last_page_block1 == 583
-    assert first_page_block1 - first_page_block0 == PAGES_PER_INDEX_BLOCK
+    assert first_page_block1 == 2112
+    assert last_page_block1 == 2119
+    assert first_page_block1 - first_page_block0 == 4 * PAGES_PER_INDEX_BLOCK
 
 
 # --------------------------------------------------------------------------
@@ -235,19 +243,19 @@ def test_high_user_first_block_is_placed_normally():
     assert slot >= 0
 
 
-def test_second_block_of_a_user_overlaps_the_high_user_region():
-    """The collision that makes the multi-block and multi-user layouts incompatible.
+def test_second_block_of_a_user_overlaps_no_user():
+    """Block 1 of user 8 is not user 72's first block.
 
-    SINTRAN puts user U's object block n in index-block group n at offset U*8; this
-    library puts user (n*64 + U)'s FIRST block in exactly the same place. Both are
-    real - the multi-user layout is exercised with 120 users, the multi-block one was
-    measured on a live SINTRAN K pack - so the filesystem layer has to refuse one of
-    them. See NdfsFileSystem._allocate_user_object_slot.
+    CORRECTED 2026-12-20: this test said block n of user U is group n, the same place as user (n*64 + U)'s first
+    block. Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. So block n is group 4n + U/64: the 256 users' first blocks fill
+    groups 0-3, and every later block lies above them.
     """
     users_per_group = PAGES_PER_INDEX_BLOCK // PAGES_PER_OBJECT_BLOCK
     second_block_of_user_8 = ObjectFile.physical_slot(8, 1, 0)
     first_block_of_user_72 = ObjectFile.physical_slot(users_per_group + 8, 0, 0)
-    assert second_block_of_user_8 == first_block_of_user_72
+    assert second_block_of_user_8 != first_block_of_user_72
+    assert second_block_of_user_8 // ENTRIES_PER_PAGE == 2112
+    assert ObjectFile.physical_slot(255, 0, 255) // ENTRIES_PER_PAGE < 2048
 
 
 def test_defaults_preserve_single_block_behaviour():

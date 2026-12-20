@@ -1,27 +1,23 @@
-"""File numbering when SINTRAN has RELOCATED a user's overflow object block.
+"""File numbering on a 201-user SINTRAN K pack whose user 8 has a second object block.
 
 `testdata/BIGDISK0-K-201users.img.gz` is a real SINTRAN III K pack captured on
 2026-08-02 from a live machine, carrying **201 users** - the first pack anyone here
 has had with more than 64 users AND a multi-block user at the same time.
 
-On it, user 8 holds 300 files: block 0 in index-block group 0, and its overflow block
-in group **4** - not group 1. SINTRAN SKIPS a group whose slot belongs to someone
-else, and RELOCATES an overflow block when the rightful home owner later needs it.
-The block was watched moving twice:
+On it, user 8 holds 300 files: block 0 in index-block group 0, and its block 1 in
+group **4**, pages 2112-2119 - exactly where SINTRAN puts block 1 of user 8: block b of
+user u is object-file pages b*2048 + u*8, index group 4b + u//64 (measured nd-lang lane 2
+OBGK1/OBG13; carve ROBJE 055607B-055611B, FINDX, COBJE 061502B, which use this fixed
+formula and move no block). Its files are FILE 0..299.
 
-    initially group 2
-    user 136 (home = group 2, slot 8) created files  -> moved to group 3
-    user 200 (home = group 3, slot 8) created files  -> moved to group 4
-
-All 300 files survived every move; SINTRAN reported them throughout as FILE 0..299.
-
-**The bug this pins down.** The old formula took the logical block from the PHYSICAL
-group (``block = page // 512``), giving user 8 numbers 0..255 and then 1024..1067
-where SINTRAN says 256..299. The logical block is the ORDINAL RANK of the group among
-those the user occupies, ascending.
-
-No synthetic image can exercise this: our own writer never relocates. Only a pack that
-SINTRAN itself rearranged can.
+CORRECTED 2026-12-20. This file used to explain group 4 as a relocation (group 2, then
+3, then 4, as users 136 and 200 were created) and to say the number is the RANK of the
+group among the user's groups. Lane 2 S3FN1-S3FN2 (nd-lang 0eaab2174) disproved the rank:
+with block 1 emptied by deletes, F512 in block 2 stays FILE 512, where the rank gives 256.
+The number is block*256 + entry with the block from the position (``page // 2048``).
+Which program wrote the group-2 and group-3 states is NOT VALIDATED. The assertions below
+are unchanged and hold under the measured rule: they pin the numbering on a pack SINTRAN
+itself wrote.
 """
 from __future__ import annotations
 
@@ -67,16 +63,13 @@ def test_pack_has_more_than_sixty_four_users(pack):
     assert len(pack.get_users()) == 201
 
 
-def test_user_eights_overflow_block_is_relocated(pack):
-    """The naive model puts block 1 at group 1; SINTRAN put it at group 4.
-
-    Groups 1, 2 and 3 are the homes of users 72, 136 and 200.
-    """
+def test_user_eights_block_one_is_in_group_four(pack):
+    """Block 1 of user 8 is index group 4*1 + 8//64 = 4 (pages 2112-2119), SINTRAN's fixed place."""
     assert groups_of(pack, 8) == [0, 4]
 
 
 def test_user_eight_is_numbered_zero_to_299(pack):
-    """The assertion the physical-group formula failed: it gave 0..255 then 1024..1067."""
+    """The old ``page // 512`` formula gave 0..255 then 1024..1067; ``page // 2048`` gives 0..299."""
     assert numbers_of(pack, 8) == list(range(300))
 
 

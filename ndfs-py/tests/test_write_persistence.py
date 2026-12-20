@@ -112,7 +112,9 @@ class TestDeletionRoundTrip:
         exported = ndfs1.to_buffer()
         ndfs2 = NdfsFileSystem(exported)
 
-        assert ndfs2.get_free_pages() == free_initial
+        # One page more than before: the file was the user's only one, so its object page is now empty and
+        # SINTRAN gives it back (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+        assert ndfs2.get_free_pages() == free_initial + 1
 
 
 class TestDirectoryNamePersists:

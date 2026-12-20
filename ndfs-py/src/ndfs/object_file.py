@@ -20,12 +20,13 @@ from ndfs.constants import (
     MAX_OBJECT_BLOCKS,
     MAX_OBJECT_FILE_POINTERS,
     MAX_VERIFIED_MULTIBLOCK_USER,
+    PAGES_PER_BLOCK_ROW,
     PAGES_PER_INDEX_BLOCK,
     PAGES_PER_OBJECT_BLOCK,
     USERS_PER_INDEX_BLOCK,
 )
 from ndfs.block_pointer import BlockPointer
-from ndfs.object_entry import ObjectEntry, compute_file_number
+from ndfs.object_entry import ObjectEntry, assign_file_number
 from ndfs.types import PointerType
 
 _BufType = Union[bytes, bytearray, memoryview]
@@ -138,13 +139,12 @@ class ObjectFile:
     def physical_slot(user_index: int, block: int, slot_in_block: int) -> int:
         """Physical object-file position of a slot in a user's *block*-th object block.
 
-        Kept for compatibility: it assumes the block-th block lives in the group
-        ``home + block``, which is where an UNOBSTRUCTED overflow block lands. Use
-        :meth:`physical_slot_in_group` when the group is known, because SINTRAN skips
-        groups whose slot is already spoken for.
+        Block b of user u is index group ``4*b + u // 64``, so its pages are b*2048 + u*8 .. +7, as SINTRAN K and
+        L place it (lane 2 OBG7/OBG13/OBGK1; carve ROBJE 055607B-055611B). Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19.
+        Until 2026-12-20 this used group ``home + block`` (pages b*512 + u*8), which SINTRAN K does not see (OBGK2).
         """
         return ObjectFile.physical_slot_in_group(
-            user_index, (user_index // USERS_PER_INDEX_BLOCK) + block, slot_in_block
+            user_index, 4 * block + (user_index // USERS_PER_INDEX_BLOCK), slot_in_block
         )
 
     @staticmethod
@@ -181,6 +181,7 @@ class ObjectFile:
         max_object_blocks: int = 1,
         allocated_object_blocks: int = 1,
         group_available=None,
+        placement: str = "sintran",
     ) -> int:
         """Find the next free object slot for a user, across all their object blocks.
 
@@ -208,11 +209,34 @@ class ObjectFile:
         """
         max_blocks = max(1, min(MAX_OBJECT_BLOCKS, max_object_blocks))
         allocated = max(1, min(max_blocks, allocated_object_blocks))
+        home = user_index // USERS_PER_INDEX_BLOCK
+
+        if placement == "sintran":
+            # SINTRAN's rule (the default): block b is group 4b + home, at the user's slot, so its pages
+            # are b*2048 + u*8 .. +7 (lane 2 OBG7/OBGK1; carve TAOBL, ROBJE 055607B-055611B). A new file
+            # takes the lowest free number, block 0 first (lane 2 OBG11, COBJE 061502B).
+            groups_per_block = PAGES_PER_BLOCK_ROW // PAGES_PER_INDEX_BLOCK      # 4
+            used = set(self.groups_used_by(user_index))
+            for b in range(max_blocks):
+                group = b * groups_per_block + home
+                if b >= allocated and b > 0 and group not in used:
+                    first = self.physical_slot_in_group(user_index, group, 0)
+                    return -1 if first in self._entries else first
+                for slot_in_block in range(FILES_PER_OBJECT_BLOCK):
+                    physical = self.physical_slot_in_group(user_index, group, slot_in_block)
+                    if physical not in self._entries:
+                        return physical
+            return -1
+
+        # placement == "k_record": the OLDER rule below (first free higher group, skipping other users'
+        # home groups). NOT what SINTRAN K or L does (lane 2 OBGK1, nd-lang 8b9885d22); kept as an option
+        # nothing uses by default (Ronny, 2026-12-19).
+        if placement != "k_record":
+            raise ValueError(f"unknown placement {placement!r}")
 
         # Blocks the user already occupies, plus the HOME group - which is block 0 and
         # must be searched even when the user has no entries yet. Look for a hole; holes
         # are normal, since deleting a file leaves one and SINTRAN never compacts.
-        home = user_index // USERS_PER_INDEX_BLOCK
         for group in sorted(set(self.groups_used_by(user_index)) | {home}):
             for slot_in_block in range(FILES_PER_OBJECT_BLOCK):
                 physical = self.physical_slot_in_group(user_index, group, slot_in_block)
@@ -295,11 +319,18 @@ class ObjectFile:
         self._assign_file_numbers()
 
     def _assign_file_numbers(self) -> None:
-        """Assign each entry the number SINTRAN reports, e.g. the 307 in "FILE 307".
+        """Assign each entry the number SINTRAN reports, e.g. the 512 in "FILE 512".
 
-        The number is ``logical_block * 256 + slot_in_block``, where **logical_block is
-        the ORDINAL RANK of the entry's index-block group among the groups that user
-        occupies**, ascending - NOT the physical group number.
+        The number is ``block * 256 + entry``, with the block from the position: block b of
+        user u is pages b*2048 + u*8 .. +7. Measured, lane 2 S3FN1-S3FN2 (nd-lang 0eaab2174):
+        with block 1 emptied by deletes, F512 in block 2 stays FILE 512. Entries the old ndfs
+        placement wrote get their old-rule number and the ``sintran_cannot_see`` mark.
+
+        HISTORY - until 2026-12-20 this used the RANK of the entry's index group among the
+        user's groups, from the 2026-08-02 account below. The rank gives 256 in the measured
+        case above, so it is not SINTRAN's rule. SINTRAN finds a block with a fixed formula and
+        moves none (carve: ROBJE, FINDX, COBJE); which program wrote the group-2 and group-3
+        states below is NOT VALIDATED.
 
         That distinction is invisible until a user's overflow block gets relocated, and
         SINTRAN relocates them freely. Measured on a live SINTRAN III K pack
@@ -318,33 +349,8 @@ class ObjectFile:
         looked right on the earlier BIGMAN pack only because nothing had displaced that
         pack's overflow block, so the physical group happened to equal the ordinal.
         """
-        by_user: Dict[int, List[ObjectEntry]] = {}
         for entry in self._entries.values():
-            by_user.setdefault(entry.user_index, []).append(entry)
-
-        for user_index, entries in by_user.items():
-            groups = sorted({
-                (e.object_index // ENTRIES_PER_PAGE) // PAGES_PER_INDEX_BLOCK
-                for e in entries
-            })
-            rank = {g: i for i, g in enumerate(groups)}
-
-            for entry in entries:
-                page = entry.object_index // ENTRIES_PER_PAGE
-                group = page // PAGES_PER_INDEX_BLOCK
-                page_in_group = page % PAGES_PER_INDEX_BLOCK
-                # The slot WITHIN a group is (user % 64), not the raw user index -
-                # 64 users' slots fill one 512-page group.
-                slot_base = (user_index % USERS_PER_INDEX_BLOCK) * PAGES_PER_OBJECT_BLOCK
-                offset_pages = page_in_group - slot_base
-                if offset_pages < 0 or offset_pages >= PAGES_PER_OBJECT_BLOCK:
-                    # Not inside this user's slot - report -1 rather than a plausible
-                    # wrong number, so a mismatch surfaces.
-                    entry.file_number = -1
-                    continue
-                slot = (offset_pages * ENTRIES_PER_PAGE
-                        + entry.object_index % ENTRIES_PER_PAGE)
-                entry.file_number = rank[group] * FILES_PER_OBJECT_BLOCK + slot
+            assign_file_number(entry)
 
     def _load_objects_from_index_block(
         self,
@@ -377,9 +383,7 @@ class ObjectFile:
                     # The number SINTRAN shows is NOT the physical position:
                     # a user's files can span several object blocks, each a
                     # whole index block apart. compute_file_number undoes that.
-                    entry.file_number = compute_file_number(
-                        entry.object_index, entry.user_index
-                    )
+                    assign_file_number(entry)
                     self._entries[entry.object_index] = entry
                     if entry.object_index >= self._next_index:
                         self._next_index = entry.object_index + 1

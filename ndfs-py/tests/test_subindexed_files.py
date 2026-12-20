@@ -163,7 +163,9 @@ class TestSubIndexedFreesAllStructuralBlocks:
         free_after_delete = ndfs.get_free_pages()
         # All data blocks, both group index blocks, and the top-level
         # sub-index block must be freed -- not just the data blocks.
-        assert free_after_delete == free_before
+        # One page more than before: the file was the user's only one, so its object page is now empty and
+        # SINTRAN gives it back (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+        assert free_after_delete == free_before + 1
 
 
 class TestSubIndexedOverwriteDoesNotLeak:
@@ -179,12 +181,14 @@ class TestSubIndexedOverwriteDoesNotLeak:
         ndfs.write_file("SYSTEM/LEAKCHECK:DATA", data)
         ndfs.delete_file("SYSTEM/LEAKCHECK:DATA")
         free_after_first_cycle = ndfs.get_free_pages()
-        assert free_after_first_cycle == free_baseline
+        # One page more than before: the file was the user's only one, so its object page is now empty and
+        # SINTRAN gives it back (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+        assert free_after_first_cycle == free_baseline + 1
 
         ndfs.write_file("SYSTEM/LEAKCHECK:DATA", data)
         ndfs.delete_file("SYSTEM/LEAKCHECK:DATA")
         free_after_second_cycle = ndfs.get_free_pages()
-        assert free_after_second_cycle == free_baseline
+        assert free_after_second_cycle == free_baseline + 1  # same reason as above; nothing leaks on the second cycle
 
     def test_overwrite_subindexed_with_subindexed_frees_old_structure(self):
         # Overwrite one SubIndexed file's content with different SubIndexed

@@ -127,7 +127,9 @@ class TestNdfsFileSystemDeleteFile:
 
         ndfs.delete_file("SYSTEM/TODELETE:DATA")
         free_after_delete = ndfs.get_free_pages()
-        assert free_after_delete == free_before
+        # One page more than before: the file was the user's only one, so its object page is now empty and
+        # SINTRAN gives it back (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+        assert free_after_delete == free_before + 1
 
     def test_throws_on_non_existent_file(self):
         ndfs = NdfsFileSystem(create_test_image())

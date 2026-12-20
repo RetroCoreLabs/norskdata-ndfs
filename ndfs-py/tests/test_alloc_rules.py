@@ -256,9 +256,11 @@ class TestFileSystemPlacement:
         ndfs.write_file("ALPHA/A1:DATA", bytes([0x22]) * NDFS_PAGE_SIZE)
         assert used_of(ndfs, "ALPHA") == 1 + 1 + 1            # data + index + object page
         ndfs.delete_file("ALPHA/A1:DATA")
-        assert used_of(ndfs, "ALPHA") == 1                    # the object page stays charged
+        # The emptied object page is given back and no longer charged (WOBJE 056215B-056250B; lane 2 OBG9,
+        # nd-lang row 29), so ALPHA and SYSTEM end at 0, not 1. Same as ndfs-c 983534e9.
+        assert used_of(ndfs, "ALPHA") == 0
         ndfs.delete_file("SYSTEM/Q1:DATA")
-        assert used_of(ndfs, "SYSTEM") == 1
+        assert used_of(ndfs, "SYSTEM") == 0
 
     def test_quota_large_file_sub_index(self):
         ndfs = new_smd75()

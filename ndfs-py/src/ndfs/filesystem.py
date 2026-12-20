@@ -22,6 +22,7 @@ from ndfs.constants import (
     MAX_OBJECT_BLOCKS,
     MAX_OBJECT_FILE_POINTERS,
     MAX_USER_FILE_POINTERS,
+    PAGES_PER_BLOCK_ROW,
     PAGES_PER_INDEX_BLOCK,
     PAGES_PER_OBJECT_BLOCK,
     USERS_PER_INDEX_BLOCK,
@@ -47,7 +48,9 @@ from ndfs.object_entry import (
     ACCESS_DEFAULT,
     FT_INDEXED,
     FT_CONTIGUOUS,
+    assign_file_number,
     compute_file_number,
+    set_block_bits,
 )
 from ndfs.types import (
     PointerType, FileEntry, ImageCreationOptions, BootFormat, BootControllerType, BootCode,
@@ -110,6 +113,10 @@ class NdfsFileSystem:
         self._unreadable_bit_file_pages: int = 0
         self._user_file: UserFile = UserFile()
         self._object_file: ObjectFile = ObjectFile()
+        # Where a new object block goes: "sintran" (the default, block b at pages b*2048 + u*8, measured
+        # nd-lang OBGK1/OBG13) or "k_record" (the old rule, NOT what SINTRAN K or L does; an option nothing
+        # uses by default). See set_object_block_placement.
+        self._block_placement: str = "sintran"
 
         # Load filesystem structures
         self._load_structures()
@@ -390,7 +397,8 @@ class NdfsFileSystem:
         freed_index = obj.object_index
         owner = obj.user_index
         self._object_file.remove_object(obj.object_index)
-        self._write_object_page(freed_index)
+        if not self._release_object_dir_page_if_empty(freed_index, owner):
+            self._write_object_page(freed_index)
         self._write_user_page(owner)
         self._write_bit_file()
         self._persist_master_block()
@@ -1284,25 +1292,33 @@ class NdfsFileSystem:
         """Object data pages that belong to one user: the valid pointers in the user's 8
         slots of the object index (slot = user*8 .. user*8+7, in the user's group of 64).
         Each is charged to the user."""
+        # Every block the user can have: block b is index group 4b + user/64 (pages b*2048 + user*8,
+        # lane 2 OBGK1/OBG13), and every object page is charged to its user (row 27). Counting only
+        # block 0 left a block-1 object page out of the count.
         mb = self._master_block
         if mb.object_file_pointer is None or not mb.object_file_pointer.is_valid():
             return 0
-        group = user_index // USERS_PER_INDEX_BLOCK
+        home = user_index // USERS_PER_INDEX_BLOCK
         first = (user_index % USERS_PER_INDEX_BLOCK) * PAGES_PER_OBJECT_BLOCK
-        if mb.object_file_pointer.type == PointerType.Indexed:
-            if group != 0:
+        groups_per_block = PAGES_PER_BLOCK_ROW // PAGES_PER_INDEX_BLOCK
+        count = 0
+        for b in range(MAX_OBJECT_BLOCKS):
+            group = b * groups_per_block + home
+            if mb.object_file_pointer.type == PointerType.Indexed:
+                if group != 0:
+                    break
+                index_page = self._read_page(mb.object_file_pointer.block_id)
+            elif mb.object_file_pointer.type == PointerType.SubIndexed:
+                sub_page = self._read_page(mb.object_file_pointer.block_id)
+                gp = BlockPointer.from_bytes(sub_page, group * 4)
+                if not gp.is_valid():
+                    continue
+                index_page = self._read_page(gp.block_id)
+            else:
                 return 0
-            index_page = self._read_page(mb.object_file_pointer.block_id)
-        elif mb.object_file_pointer.type == PointerType.SubIndexed:
-            sub_page = self._read_page(mb.object_file_pointer.block_id)
-            gp = BlockPointer.from_bytes(sub_page, group * 4)
-            if not gp.is_valid():
-                return 0
-            index_page = self._read_page(gp.block_id)
-        else:
-            return 0
-        return sum(1 for k in range(PAGES_PER_OBJECT_BLOCK)
-                   if BlockPointer.from_bytes(index_page, (first + k) * 4).is_valid())
+            count += sum(1 for k in range(PAGES_PER_OBJECT_BLOCK)
+                         if BlockPointer.from_bytes(index_page, (first + k) * 4).is_valid())
+        return count
 
     def _write_data_page_to_index(
         self,
@@ -1586,6 +1602,7 @@ class NdfsFileSystem:
             user.max_object_blocks,
             user.allocated_object_blocks,
             group_available,
+            self._block_placement,
         )
         if slot < 0:
             raise ObjectBlockLimitError(
@@ -1768,7 +1785,7 @@ class NdfsFileSystem:
             raise ValueError(f"User not found: {user_name_or_index}")
         return user
 
-    def _ensure_object_dir_page(self, object_index: int) -> None:
+    def _ensure_object_dir_page(self, object_index: int, owner_user: Optional[int] = None) -> None:
         """Ensure the object-file directory page holding *object_index* exists,
         allocating and linking it on demand (each user's region grows as
         needed). Page index in the object-file index block is object_index/32;
@@ -1785,9 +1802,13 @@ class NdfsFileSystem:
             return
         page_idx = object_index // ENTRIES_PER_PAGE
 
-        # The user who owns this directory page (8 pages per user, 64 users per index block).
-        owner_user = ((page_idx // PAGES_PER_INDEX_BLOCK) * USERS_PER_INDEX_BLOCK
-                      + (page_idx % PAGES_PER_INDEX_BLOCK) // PAGES_PER_OBJECT_BLOCK)
+        # The user a new page is charged to: the user whose entry it will hold, given by the caller (SINTRAN
+        # charges the new object-file page to that user: WOBJE 056033B, CUSED +1; nd-lang
+        # docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 27). Working it out from the page's position
+        # (8 pages per user, 64 users per group) names the wrong user for any block past block 0.
+        if owner_user is None:
+            owner_user = ((page_idx // PAGES_PER_INDEX_BLOCK) * USERS_PER_INDEX_BLOCK
+                          + (page_idx % PAGES_PER_INDEX_BLOCK) // PAGES_PER_OBJECT_BLOCK)
 
         def alloc_page(charge: bool = False) -> int:
             blk = self._bit_file.find_free_hint()
@@ -1837,9 +1858,11 @@ class NdfsFileSystem:
             sub_ptr = BlockPointer.from_bytes(sub_page, sub_idx * 4)
             if not sub_ptr.is_valid():
                 ib = alloc_page()
-                BlockPointer(ib, PointerType.Contiguous).to_bytes(sub_page, sub_idx * 4)
+                # An index page linked into the sub-index page is an INDEXED pointer (040000B in its first
+                # word), as SINTRAN's WINDX writes it (S3FS 052725B) and lane 2 OBG7 shows it (row 31).
+                BlockPointer(ib, PointerType.Indexed).to_bytes(sub_page, sub_idx * 4)
                 self._write_page(mb.object_file_pointer.block_id, sub_page)
-                sub_ptr = BlockPointer(ib, PointerType.Contiguous)
+                sub_ptr = BlockPointer(ib, PointerType.Indexed)
             inner_page = bytearray(self._read_page(sub_ptr.block_id))
             ptr = BlockPointer.from_bytes(inner_page, inner_idx * 4)
             if ptr.is_valid():
@@ -1906,7 +1929,7 @@ class NdfsFileSystem:
         # the object-index high byte is the owner) and ensure its directory
         # page exists, before allocating file data.
         obj_index = self._allocate_user_object_slot(user)
-        self._ensure_object_dir_page(obj_index)
+        self._ensure_object_dir_page(obj_index, user.user_index)
 
         # Allocate index/sub-index block(s) and write data (sparse-aware).
         # Picks Indexed (<=512 pages) or SubIndexed (>512 pages) automatically.
@@ -1920,10 +1943,11 @@ class NdfsFileSystem:
         # The user-visible number is not the physical position once a user owns
         # more than one object block - compute it here too, or a freshly created
         # entry reads 0 until the pack is reloaded.
-        entry.file_number = compute_file_number(obj_index, user.user_index)
         entry.object_name = object_name.upper()[:NDFS_NAME_MAX]
         entry.type = file_type.upper()[:NDFS_TYPE_MAX]
         entry.user_index = user.user_index
+        assign_file_number(entry)
+        set_block_bits(entry)
         entry.user_name = user.user_name
         # pages_in_file counts the pages ACTUALLY ALLOCATED, not the logical extent.
         #
@@ -2045,7 +2069,7 @@ class NdfsFileSystem:
             user.pages_reserved += expansion
 
         obj_index = self._allocate_user_object_slot(user)
-        self._ensure_object_dir_page(obj_index)
+        self._ensure_object_dir_page(obj_index, user.user_index)
 
         # The defining property: one run, no index block. find_free_block_range is the
         # only allocator that can promise consecutive blocks -- the sparse allocator picks
@@ -2072,10 +2096,11 @@ class NdfsFileSystem:
         # The user-visible number is not the physical position once a user owns
         # more than one object block - compute it here too, or a freshly created
         # entry reads 0 until the pack is reloaded.
-        entry.file_number = compute_file_number(obj_index, user.user_index)
         entry.object_name = object_name.upper()[:NDFS_NAME_MAX]
         entry.type = file_type.upper()[:NDFS_TYPE_MAX]
         entry.user_index = user.user_index
+        assign_file_number(entry)
+        set_block_bits(entry)
         entry.user_name = user.user_name
 
         # Unlike an indexed file, allocated and logical extent are the same here, and both
@@ -2339,6 +2364,110 @@ class NdfsFileSystem:
             data_ptr = BlockPointer.from_bytes(inner_index_page, inner_idx * 4)
             return data_ptr.block_id if data_ptr.is_valid() else None
         return None
+
+    def set_object_block_placement(self, placement: str) -> None:
+        """Choose where a new object block goes.
+
+        ``"sintran"`` (the default): block b of user u at object-file pages b*2048 + u*8 .. +7, as SINTRAN K
+        and L do (lane 2 OBG7, OBG13, OBGK1; carve ROBJE 055607B-055611B). ``"k_record"``: the older rule of
+        this library (first free higher index group, skipping other users' home groups). NOT what SINTRAN K or
+        L does (measured OBGK1, nd-lang 8b9885d22); SINTRAN does not see a block-1 file placed that way (OBGK2).
+        """
+        if placement not in ("sintran", "k_record"):
+            raise ValueError(f"unknown placement {placement!r}")
+        self._block_placement = placement
+
+    def _release_object_dir_page_if_empty(self, object_index: int, owner: int) -> bool:
+        """Give back the object-file page holding *object_index* when no entry is left on it.
+
+        SINTRAN frees the page in the bit file and no longer charges it (WOBJE 056215B-056250B; lane 2
+        OBG7 -> OBG9, nd-lang s3fs-vs-ndfs-c-2026-12-19.md row 29). The index slot is cleared. Returns True
+        when the page was given back.
+        """
+        page_idx = object_index // ENTRIES_PER_PAGE
+        for e in self._object_file.get_objects():
+            if e.object_index // ENTRIES_PER_PAGE == page_idx:
+                return False
+        mb = self._master_block
+        if mb.object_file_pointer is None or not mb.object_file_pointer.is_valid():
+            return False
+        if mb.object_file_pointer.type == PointerType.Indexed:
+            if page_idx >= MAX_OBJECT_FILE_POINTERS:
+                return False
+            index_block = mb.object_file_pointer.block_id
+            off = page_idx * 4
+        elif mb.object_file_pointer.type == PointerType.SubIndexed:
+            sub_page = self._read_page(mb.object_file_pointer.block_id)
+            sub_ptr = BlockPointer.from_bytes(sub_page, (page_idx // MAX_OBJECT_FILE_POINTERS) * 4)
+            if not sub_ptr.is_valid():
+                return False
+            index_block = sub_ptr.block_id
+            off = (page_idx % MAX_OBJECT_FILE_POINTERS) * 4
+        else:
+            return False
+        index_page = bytearray(self._read_page(index_block))
+        ptr = BlockPointer.from_bytes(index_page, off)
+        if not ptr.is_valid():
+            return False
+        self._bit_file.mark_block_free(ptr.block_id)
+        index_page[off:off + 4] = b"\x00\x00\x00\x00"
+        self._write_page(index_block, index_page)
+        user = self._user_file.get_user(owner)
+        if user is not None and user.pages_used > 0:
+            user.pages_used -= 1
+        return True
+
+    def move_files_sintran_cannot_see(self) -> List[ObjectEntry]:
+        """Move every entry the old placement put where SINTRAN does not look (block n at pages
+        n*512 + user*8) to where SINTRAN looks (block n at pages n*2048 + user*8).
+
+        The same file number when that entry is free, else the lowest free entry of the same block. Only the
+        64-byte entry moves; the file's pointer, pages and data stay where they are. The new object page is
+        made and charged to the owner as SINTRAN's create does; the old one is given back when left empty.
+        A file with versions is not moved (its version words point at other entries). Same as fsck repair R8
+        of ndfs-c (docs/FSCK-FIX-PLAN.md). Returns the entries moved.
+
+        Raises:
+            ObjectBlockLimitError: the block has no free entry.
+            IOError: no free page for the object page.
+        """
+        self._ensure_writable()
+        moved: List[ObjectEntry] = []
+        for obj in [e for e in self._object_file.get_objects() if e.sintran_cannot_see]:
+            old = obj.object_index
+            if obj.next_version != (old & 0xFFFF) or obj.prev_version != (old & 0xFFFF):
+                continue
+            u = obj.user_index
+            block, want = divmod(obj.file_number, FILES_PER_OBJECT_BLOCK)
+            base = (block * PAGES_PER_BLOCK_ROW + u * PAGES_PER_OBJECT_BLOCK) * ENTRIES_PER_PAGE
+            target = -1
+            for k in range(FILES_PER_OBJECT_BLOCK):
+                cand = base + (want + k) % FILES_PER_OBJECT_BLOCK
+                if self._object_file.get_object(cand) is None:
+                    target = cand
+                    break
+            if target < 0:
+                user = self._user_file.get_user(u)
+                raise ObjectBlockLimitError(
+                    user.user_name if user else str(u), 0, 0, is_hard_limit=False)
+            self._ensure_object_dir_page(target, u)
+            self._object_file.remove_object(old)
+            obj.object_index = target
+            obj.disk_object_index = target & 0xFFFF
+            obj.next_version = target & 0xFFFF
+            obj.prev_version = target & 0xFFFF
+            assign_file_number(obj)
+            set_block_bits(obj)
+            self._object_file.add_object(obj)
+            self._write_object_page(target)
+            if not self._release_object_dir_page_if_empty(old, u):
+                self._write_object_page(old)
+            self._write_user_page(u)
+            moved.append(obj)
+        if moved:
+            self._write_bit_file()
+            self._persist_master_block()
+        return moved
 
     def _write_object_page(self, object_index: int) -> None:
         """Write only the ObjectFile data page holding `object_index`.

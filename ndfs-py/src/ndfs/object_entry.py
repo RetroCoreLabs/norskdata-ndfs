@@ -37,6 +37,7 @@ from ndfs.constants import (
     OBJECT_ENTRY_IN_USE,
     NDFS_NAME_MAX,
     NDFS_TYPE_MAX,
+    PAGES_PER_BLOCK_ROW,
     PAGES_PER_INDEX_BLOCK,
     PAGES_PER_OBJECT_BLOCK,
 )
@@ -97,26 +98,28 @@ def compute_file_number(object_index: int, user_index: int) -> int:
     ``user_index`` is the owning user from byte 34.
 
     A user's files live in up to 16 *object blocks* of 256 files each, and block
-    ``n`` occupies pages ``n*512 + user*8 .. +7``. So the raw position encodes
-    both the block and the slot, and the number the user sees is::
+    ``n`` occupies pages ``n*2048 + user*8 .. +7`` (measured on SINTRAN K and L,
+    nd-lang OBGK1 and OBG13). So the raw position encodes both the block and the
+    slot, and the number the user sees is::
 
-        block      = page // 512
-        slot       = (page % 512 - user*8) * 32 + slot_in_page
+        block      = page // 2048
+        slot       = (page % 2048 - user*8) * 32 + slot_in_page
         fileNumber = block * 256 + slot
 
-    Using the raw position instead is correct ONLY for a user's first block. For
-    anything beyond it both the number and the "owner" derived from its high
-    byte are wrong - on a verified pack, file ``F0500`` (SINTRAN: ``FILE 307``,
-    owner 8) sits at raw position 18483, whose high byte reads as user 72.
+    A file above an EMPTY block keeps its number (S3FN1-S3FN2, nd-lang 0eaab2174).
+
+    Using the raw position instead is correct ONLY for a user's first block.
 
     Returns -1 when the position does not belong to ``user_index`` at all, so a
     caller can spot a mismatch instead of silently getting a plausible number.
     """
+    # Measured (nd-lang lane 2 OBGK1/OBG13, S3FN1-S3FN2): block b of user u is pages b*2048 + u*8 .. +7,
+    # and the number is block*256 + entry with the block from the position.
     page = object_index // ENTRIES_PER_PAGE
     slot_in_page = object_index % ENTRIES_PER_PAGE
 
-    block = page // PAGES_PER_INDEX_BLOCK
-    page_within_block_row = page % PAGES_PER_INDEX_BLOCK
+    block = page // PAGES_PER_BLOCK_ROW
+    page_within_block_row = page % PAGES_PER_BLOCK_ROW
     first_page_of_user = user_index * PAGES_PER_OBJECT_BLOCK
 
     offset_pages = page_within_block_row - first_page_of_user
@@ -125,6 +128,46 @@ def compute_file_number(object_index: int, user_index: int) -> int:
 
     slot = offset_pages * ENTRIES_PER_PAGE + slot_in_page
     return block * FILES_PER_OBJECT_BLOCK + slot
+
+
+def compute_file_number_k_record(object_index: int, user_index: int) -> int:
+    """The file number under the OLD ndfs placement (block n at pages n*512 + user*8).
+
+    NOT what SINTRAN K or L does (measured OBGK1, nd-lang 8b9885d22): SINTRAN does not see a block-1
+    file placed this way (OBGK2). Used only to read discs the old placement wrote, and by the
+    ``k_record`` placement option. Returns -1 outside the user's blocks.
+    """
+    page = object_index // ENTRIES_PER_PAGE
+    offset_pages = page % PAGES_PER_INDEX_BLOCK - user_index * PAGES_PER_OBJECT_BLOCK
+    if offset_pages < 0 or offset_pages >= PAGES_PER_OBJECT_BLOCK:
+        return -1
+    return ((page // PAGES_PER_INDEX_BLOCK) * FILES_PER_OBJECT_BLOCK
+            + offset_pages * ENTRIES_PER_PAGE + object_index % ENTRIES_PER_PAGE)
+
+
+def assign_file_number(entry: "ObjectEntry") -> None:
+    """Set the entry's file number and its "SINTRAN cannot see this" mark.
+
+    The measured rule comes first. An entry that lies in none of the user's blocks under it but in one
+    under the OLD rule (pages n*512 + user*8) was written by the old placement: SINTRAN K does not list
+    it (OBGK2), so it is marked and keeps its old-rule number so it can still be listed and read.
+    """
+    fn = compute_file_number(entry.object_index, entry.user_index)
+    entry.sintran_cannot_see = False
+    if fn < 0:
+        fn = compute_file_number_k_record(entry.object_index, entry.user_index)
+        entry.sintran_cannot_see = fn >= 0
+    entry.file_number = fn
+
+
+def set_block_bits(entry: "ObjectEntry") -> None:
+    """Put the entry's block in bits 7-4 of byte 32 (word 16B bits 15-12), as SINTRAN's create does.
+
+    Measured, lane 2 OBG7: F161 (file 255) word 16B = 0, F162 (file 256) = 010000B. The low bits of
+    byte 32 (file_type) are kept. Call after assign_file_number.
+    """
+    block = max(entry.file_number, 0) // FILES_PER_OBJECT_BLOCK
+    entry.file_type = (entry.file_type & 0x0F) | ((block & 0x0F) << 4)
 
 
 class ObjectEntry:
@@ -149,6 +192,7 @@ class ObjectEntry:
         "file_type_flags",
         "device_number",
         "disk_object_index",
+        "sintran_cannot_see",
         "current_open_count",
         "total_open_count",
         "date_created",
@@ -182,6 +226,10 @@ class ObjectEntry:
         self.file_type_flags: int = 0
         self.device_number: int = 0
         self.disk_object_index: int = 0
+        # True when the entry sits where SINTRAN does not look for this user's files: written by the old
+        # ndfs placement (nd-lang OBGK2: SINTRAN K does not list such a file). Still listed and read;
+        # NdfsFileSystem.move_files_sintran_cannot_see moves it to the place SINTRAN uses.
+        self.sintran_cannot_see: bool = False
         self.current_open_count: int = 0
         self.total_open_count: int = 0
         self.date_created: int = 0
@@ -200,17 +248,22 @@ class ObjectEntry:
 
     @property
     def file_type_as_text(self) -> str:
-        """File type as text string."""
-        if self.file_type == 0:
+        """File type as text string.
+
+        Bits 7-4 of byte 32 hold the entry's object block (word 16B := block << 12, measured lane 2 OBG7),
+        so they are left out here; only the low bits are the type code.
+        """
+        code = self.file_type & 0x0F
+        if code == 0:
             return "DATA"
-        elif self.file_type == 1:
+        elif code == 1:
             return "PROG"
-        elif self.file_type == 2:
+        elif code == 2:
             return "SYMB"
-        elif self.file_type == 3:
+        elif code == 3:
             return "TEXT"
         else:
-            return f"TYPE{self.file_type}"
+            return f"TYPE{code}"
 
     @classmethod
     def from_bytes(cls, data: _BufType, offset: int) -> Optional[ObjectEntry]:

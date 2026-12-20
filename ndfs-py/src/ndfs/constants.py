@@ -45,6 +45,10 @@ FILES_PER_OBJECT_BLOCK: int = PAGES_PER_OBJECT_BLOCK * ENTRIES_PER_PAGE
 #: object blocks of the same user.
 PAGES_PER_INDEX_BLOCK: int = 512
 
+#: Pages from one object block of a user to the next: 256 users x 8 pages. Block b of user u is
+#: object-file pages b*2048 + u*8 .. +7 (measured nd-lang OBGK1/OBG13; ROBJE 055607B-055611B).
+PAGES_PER_BLOCK_ROW: int = 256 * PAGES_PER_OBJECT_BLOCK
+
 #: Hardest limit SINTRAN III K can express (16 blocks x 256 files).
 MAX_OBJECT_BLOCKS: int = 16
 
