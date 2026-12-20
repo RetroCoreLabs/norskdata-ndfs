@@ -35,6 +35,7 @@ from ndfs.constants import (
 from ndfs.endian import read_uint32_be, write_uint32_be
 from ndfs.errors import (
     FileOpenError,
+    OtherDirectoryError,
     ObjectBlockCollisionError,
     ObjectBlockLimitError,
     ObjectBlocksInUseError,
@@ -48,6 +49,7 @@ from ndfs.object_file import ObjectFile
 from ndfs.user_entry import UserEntry
 from ndfs.user_friend import UserFriend
 from ndfs.access_permissions import parse_access_rights
+from ndfs.access_control import file_rights
 from ndfs.nd_time import nd_time_now
 from ndfs.object_entry import (
     ObjectEntry,
@@ -634,6 +636,66 @@ class NdfsFileSystem:
             raise KeyError(f"No such file: {path}")
         obj.access_bits = access_bits & 0x7FFF
         self._write_object_page(obj.object_index)
+
+    def get_file_access(self, path: str, cuser: int, user_name: Optional[str], directory_index: int,
+                        device_field_13b: int) -> int:
+        """What one user may do with a file, as SINTRAN's GFIAC (S3FS 057771B) works it out. Same as ndfs-c
+        ndfs_get_file_access.
+
+        It only answers: no other call of this library checks it, every other call is a full-rights operator call.
+
+        Rules (nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 76 and the lane-2 runs after it; NDInsight
+        tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/057771-GFIAC/README.md):
+
+        - the owner is the same user in the same directory (the whole CUSER word equals the file's object index word,
+          060021B-060027B) and gets the owner group only (S3OW1);
+        - a friend (an in-use slot of the owner's 8 naming the user) gets the file's friend group AND the slot's own
+          rights (S3AC2); everyone else, SYSTEM included, gets public (S3AC3, S3SY2); nothing falls back to public;
+        - a user in another directory is looked up here by his EXACT name (GUSEN 055111B, GUSEI 053740B, COMPS
+          041552B; GFIAC 060035B-060047B). Found with an index other than 0, the owner's friend slots are matched
+          against that index; he is never the owner. Not found, or index 0: public;
+        - bit 3 of the device's field 13B set cuts every group to read and common (060014B). What the bit means is not
+          known; it is not the drive's write protection (S3WP2, S3WP3).
+
+        Args:
+            path: The file, "USER/NAME:TYPE".
+            cuser: The user as SINTRAN's CUSER holds it: directory index in the high byte, user index in the low.
+            user_name: His name as his own directory stores it; used only when he is in another directory.
+            directory_index: This pack's directory index in the running SINTRAN.
+            device_field_13b: Field 13B of the device-table entry of the device the pack is on.
+
+        Returns:
+            The rights, 5 bits: read 1, write 2, append 4, common 8, directory/delete 16.
+
+        Raises:
+            FileNotFoundError: no such file.
+            OtherDirectoryError: the user is in another directory and user_name is None.
+        """
+        obj = self._find_object(path)
+        if obj is None:
+            raise FileNotFoundError(f"File not found: {path}")
+        caller = cuser & 0xFF
+        is_here = ((cuser >> 8) & 0xFF) == directory_index
+        found_here = True
+        if not is_here:
+            if user_name is None:
+                raise OtherDirectoryError(f"User in directory {(cuser >> 8) & 0xFF} needs a name to be found here")
+            found_here = False
+            for u in self.get_users():
+                if u.user_name == user_name:
+                    caller = u.user_index
+                    found_here = caller != 0
+                    break
+        owner = None
+        for u in self.get_users():
+            if u.user_index == obj.user_index:
+                owner = u
+                break
+        rights = file_rights(obj, caller, owner, is_owner=is_here and caller == obj.user_index,
+                             may_be_friend=found_here)
+        if device_field_13b & (1 << 3):
+            rights &= 1 | 8   # read and common
+        return rights
 
     def set_default_file_access(self, user_ref: Union[int, str],
                                 access_bits: int) -> None:

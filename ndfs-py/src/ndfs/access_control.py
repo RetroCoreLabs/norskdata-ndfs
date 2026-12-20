@@ -28,6 +28,33 @@ from ndfs.access_permissions import (
 )
 
 
+def file_rights(file: ObjectEntry, user_index: int, owner: Optional[UserEntry], is_owner: Optional[bool] = None,
+                may_be_friend: bool = True) -> int:
+    """The 5 rights bits one user has to a file, as SINTRAN's GFIAC (S3FS 057771B) works them out.
+
+    Owner: the owner group only. Friend (an in-use slot of the owner's 8 naming user_index): the file's friend group
+    AND the slot's rights (bits 12-8). Anyone else, SYSTEM included: public. Nothing falls back to public (lane 2
+    S3OW1, S3AC2, S3AC3, S3SY2).
+
+    Args:
+        file: The file's object entry.
+        user_index: The user's index in the file's directory.
+        owner: The owner's user entry, or None when it is not found.
+        is_owner: Whether the user is the owner; None means "user_index equals the file's owner index" (same
+            directory). NdfsFileSystem.get_file_access passes it for a user in another directory.
+        may_be_friend: False when the user is not found in the file's directory: public only.
+    """
+    if is_owner is None:
+        is_owner = user_index == file.user_index
+    if is_owner:
+        return file.access_bits & 0x1F
+    if may_be_friend and owner is not None:
+        slot = owner.get_friend(user_index)
+        if slot is not None:
+            return ((file.access_bits >> 5) & 0x1F) & ((slot.bits >> 8) & 0x1F)
+    return (file.access_bits >> 10) & 0x1F
+
+
 def get_access_level(
     file: ObjectEntry,
     user: UserEntry,
@@ -72,9 +99,10 @@ def check_access(
     owner: UserEntry,
     operation: FileOperationType,
 ) -> bool:
-    """Check if a user can perform an operation on a file.
+    """Check if a user can perform an operation on a file (the rights from file_rights()).
 
-    Friend-specific permissions override file-level friend permissions.
+    CORRECTED 2026-12-20: this said friend-specific permissions override the file's friend group. SINTRAN ANDs
+    them (lane 2 S3AC2; GFIAC, S3FS 057771B).
     """
     access_level = get_access_level(file, user, owner)
 
@@ -83,24 +111,11 @@ def check_access(
         perms = AccessPermissions(file.access_bits)
         return perms.has_permission(FileAccessType.Own, _operation_to_perm_bit(operation))
 
-    # Friend: check friend-specific permissions first
+    # Friend: the file's friend group AND the friend slot's own rights, with no fall back to public. Measured, lane 2
+    # S3AC2: file RW,RW,RWACD and friend setting R gave read but NOT WRITE ACCESS (GFIAC, S3FS 057771B). Until
+    # 2026-12-20 the slot replaced the file's friend group here.
     if access_level == FileAccessType.Friend:
-        friend_entry = get_friend_permissions(user, owner)
-        if friend_entry is not None and friend_entry.entry_used:
-            # Friend-specific permissions override file-level
-            if operation == FileOperationType.Read:
-                return friend_entry.read_access
-            elif operation == FileOperationType.Write or operation == FileOperationType.Delete:
-                return friend_entry.write_access
-            elif operation == FileOperationType.Append:
-                return friend_entry.append_access
-            elif operation == FileOperationType.Execute:
-                return friend_entry.common_access
-            elif operation == FileOperationType.List:
-                return friend_entry.directory_access
-        # Fall through to file-level friend permissions
-        perms = AccessPermissions(file.access_bits)
-        return perms.has_permission(FileAccessType.Friend, _operation_to_perm_bit(operation))
+        return (file_rights(file, user.user_index, owner) >> _operation_to_perm_bit(operation)) & 1 == 1
 
     # Public
     perms = AccessPermissions(file.access_bits)

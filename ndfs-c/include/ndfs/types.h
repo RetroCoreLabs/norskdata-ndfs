@@ -67,8 +67,8 @@ typedef int ndfs_error_t;
  * reservation; SINTRAN's error 75B (CUSED, S3FS 055227B-055240B). Nothing is written. */
 #define NDFS_ERR_QUOTA           -20
 
-/* ndfs_get_file_access only: the caller is in another directory than the file. SINTRAN then looks the caller up in
- * the file's directory (GFIAC 060032B-060047B); that lookup is not built in this library, so the call stops here. */
+/* ndfs_get_file_access only: the caller is in another directory than the file, and no user name was given to look
+ * him up by in the file's directory (GFIAC 060035B-060047B). */
 #define NDFS_ERR_OTHER_DIRECTORY -21
 
 /* ── Constants ───────────────────────────────────────────────────── */

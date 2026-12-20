@@ -28,8 +28,10 @@ import {
   EXTENDED_INFO_OFFSET,
 } from './constants.js';
 import { readUint32BE, writeUint32BE } from './endian.js';
+import { fileRights } from './access-control.js';
 import {
   FileOpenError,
+  OtherDirectoryError,
   ObjectBlockCollisionError,
   ObjectBlockLimitError,
   ObjectBlocksInUseError,
@@ -843,6 +845,59 @@ export class NdfsFileSystem {
     if (!obj) throw new Error(`No such file: ${path}`);
     obj.accessBits = accessBits & 0x7fff;
     this.writeObjectPage(obj.objectIndex);
+  }
+
+  /**
+   * What one user may do with a file, as SINTRAN's GFIAC (S3FS 057771B) works it out. Same as ndfs-c
+   * ndfs_get_file_access and ndfs-py get_file_access.
+   *
+   * It only answers: no other call of this library checks it, every other call is a full-rights operator call.
+   *
+   * Rules (nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 76 and the lane-2 runs after it; NDInsight
+   * tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/057771-GFIAC/README.md):
+   * - the owner is the same user in the same directory (the whole CUSER word equals the file's object index word,
+   *   060021B-060027B) and gets the owner group only (S3OW1);
+   * - a friend (an in-use slot of the owner's 8 naming the user) gets the file's friend group AND the slot's own rights
+   *   (S3AC2); everyone else, SYSTEM included, gets public (S3AC3, S3SY2); nothing falls back to public;
+   * - a user in another directory is looked up here by his EXACT name (GUSEN 055111B, GUSEI 053740B, COMPS 041552B;
+   *   GFIAC 060035B-060047B). Found with an index other than 0, the owner's friend slots are matched against that
+   *   index; he is never the owner. Not found, or index 0: public;
+   * - bit 3 of the device's field 13B set cuts every group to read and common (060014B). What the bit means is not
+   *   known; it is not the drive's write protection (S3WP2, S3WP3).
+   *
+   * @param path The file, "USER/NAME:TYPE".
+   * @param cuser The user as SINTRAN's CUSER holds it: directory index in the high byte, user index in the low byte.
+   * @param userName His name as his own directory stores it; used only when he is in another directory.
+   * @param directoryIndex This pack's directory index in the running SINTRAN.
+   * @param deviceField13b Field 13B of the device-table entry of the device the pack is on.
+   * @returns The rights, 5 bits: read 1, write 2, append 4, common 8, directory/delete 16.
+   * @throws {Error} when there is no such file.
+   * @throws {OtherDirectoryError} when the user is in another directory and userName is null.
+   */
+  getFileAccess(path: string, cuser: number, userName: string | null, directoryIndex: number, deviceField13b: number): number {
+    const obj = this.findObject(path);
+    if (!obj) throw new Error(`File not found: ${path}`);
+    let caller = cuser & 0xff;
+    const isHere = ((cuser >> 8) & 0xff) === directoryIndex;
+    let foundHere = true;
+    if (!isHere) {
+      if (userName === null) {
+        throw new OtherDirectoryError(`User in directory ${(cuser >> 8) & 0xff} needs a name to be found here`);
+      }
+      foundHere = false;
+      const users = this.getUsers();
+      for (let i = 0; i < users.length; i++) {
+        if (users[i].userName === userName) {
+          caller = users[i].userIndex;
+          foundHere = caller !== 0;
+          break;
+        }
+      }
+    }
+    const owner = this.getUsers().find((u) => u.userIndex === obj.userIndex) ?? null;
+    let rights = fileRights(obj, caller, owner, isHere && caller === obj.userIndex, foundHere);
+    if ((deviceField13b & (1 << 3)) !== 0) rights &= 1 | 8; // read and common
+    return rights;
   }
 
   /**

@@ -122,26 +122,28 @@ class TestPublicAccess:
 
 
 class TestFriendOverride:
-    def test_friend_specific_perms_override_file_level(self):
+    # CORRECTED 2026-12-20: these said the friend slot's rights override the file's friend group. SINTRAN ANDs them:
+    # lane 2 S3AC2, file RW,RW,RWACD and friend setting R gave read but NOT WRITE ACCESS (GFIAC, S3FS 057771B;
+    # nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 76).
+    def test_friend_slot_does_not_add_to_the_file_friend_group(self):
         owner = _make_user(0, "OWNER")
         friend = _make_user(1, "FRIEND")
 
-        # Add friend with write access
         owner.add_friend(1, 0x03)  # Read + Write
 
-        # File has NO friend write permission (only own)
+        # File has NO friend rights (only own): the slot cannot give any.
         obj = _make_file(0, 0x001F)  # Own full, friend none, public none
-        # But friend-specific override should grant write
-        assert check_access(obj, friend, owner, FileOperationType.Write) is True
+        assert check_access(obj, friend, owner, FileOperationType.Write) is False
+        assert check_access(obj, friend, owner, FileOperationType.Read) is False
 
-    def test_friend_entry_read_permission(self):
+    def test_friend_gets_the_file_friend_group_and_the_slot(self):
         owner = _make_user(0, "OWNER")
         friend = _make_user(1, "FRIEND")
 
-        # Friend with read-only access
         owner.add_friend(1, 0x01)  # Read only
 
-        obj = _make_file(0, 0x001F)  # Own full, no friend/public
+        obj = _make_file(0)
+        obj.access_bits = (0x03 << 10) | (0x03 << 5) | 0x1F    # public RW, friend RW, own RWACD (S3AC1)
         assert check_access(obj, friend, owner, FileOperationType.Read) is True
         assert check_access(obj, friend, owner, FileOperationType.Write) is False
 

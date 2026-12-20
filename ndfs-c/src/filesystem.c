@@ -3996,14 +3996,17 @@ ndfs_error_t ndfs_get_object_entries(const ndfs_filesystem_t *fs,
 }
 
 ndfs_error_t ndfs_get_file_access(const ndfs_filesystem_t *fs, const char *path, uint16_t cuser,
-                                  uint8_t directory_index, uint16_t device_field_13b,
-                                  uint8_t *out_rights)
+                                  const char *user_name, uint8_t directory_index,
+                                  uint16_t device_field_13b, uint8_t *out_rights)
 {
+
     /* GFIAC, S3FS 057771B (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/
      * 057771-GFIAC/README.md; nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 76). */
     const ndfs_object_entry_t *file;
     uint8_t caller_user;
     uint8_t rights;
+    bool is_here;
+    bool found_here = true;
     int k;
 
     if (fs == NULL || path == NULL || out_rights == NULL)
@@ -4017,16 +4020,31 @@ ndfs_error_t ndfs_get_file_access(const ndfs_filesystem_t *fs, const char *path,
     }
     file = &fs->objects[k];
 
-    /* A caller in another directory: SINTRAN looks the caller up again in the file's directory (060032B-060047B).
-     * That lookup is not built here, so the case stops by name instead of being answered as if it were this
-     * directory. */
-    if ((uint8_t)(cuser >> 8) != directory_index)
-    {
-        return NDFS_ERR_OTHER_DIRECTORY;
-    }
     caller_user = (uint8_t)(cuser & 0xFFu);
+    is_here = ((uint8_t)(cuser >> 8) == directory_index);
+    if (!is_here)
+    {
+        /* A user in another directory: his index HERE, found by his exact name among the in-use users of this
+         * directory (GUSEN 055111B, GUSEI 053740B with COMPS 041552B; GFIAC 060035B-060047B). An abbreviation
+         * match, no match or index 0 gives public (060043B-060047B). */
+        size_t u;
+        if (user_name == NULL)
+        {
+            return NDFS_ERR_OTHER_DIRECTORY;
+        }
+        found_here = false;
+        for (u = 0; u < MAX_INTERNAL_USERS; u++)
+        {
+            if (fs->user_valid[u] && strcmp(fs->users[u].user_name, user_name) == 0)
+            {
+                caller_user = fs->users[u].user_index;
+                found_here = (caller_user != 0);
+                break;
+            }
+        }
+    }
 
-    if (caller_user == file->user_index)
+    if (is_here && caller_user == file->user_index)
     {
         /* Owner: the whole CUSER word equals the file's object index word (060021B-060027B), so the same user in
          * the same directory. The owner group only, no fall back to public (lane 2 S3OW1). */
@@ -4042,7 +4060,7 @@ ndfs_error_t ndfs_get_file_access(const ndfs_filesystem_t *fs, const char *path,
         uint8_t friend_rights = 0;
         int f;
 
-        if (owner >= 0)
+        if (owner >= 0 && found_here)
         {
             for (f = 0; f < NDFS_MAX_FRIENDS; f++)
             {
@@ -5572,7 +5590,7 @@ const char *ndfs_strerror(ndfs_error_t err)
         case NDFS_ERR_FILE_OPEN:    return "File is open";
         case NDFS_ERR_QUOTA:        return "User's reserved pages are used up";
         case NDFS_ERR_OTHER_DIRECTORY:
-            return "The user is in another directory (not built)";
+            return "The user is in another directory and no name was given";
         default:                    return "Unknown error";
     }
 }

@@ -80,16 +80,17 @@ describe('AccessControl', () => {
       expect(checkAccess(file, stranger, owner, FileOperationType.Write)).toBe(false);
     });
 
-    it('friend with specific permissions overrides file-level', () => {
+    // CORRECTED 2026-12-20: this said the friend slot's rights override the file's friend group. SINTRAN ANDs them:
+    // lane 2 S3AC2, file RW,RW,RWACD and friend setting R gave read but NOT WRITE ACCESS (GFIAC, S3FS 057771B; nd-lang
+    // docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 76).
+    it('a friend slot does not add to the file friend group', () => {
       const owner = makeUser(0, 'OWNER');
       const friend = makeUser(1, 'FRIEND');
-      // Friend has read+write in the owner's friend list
       owner.addFriend(1, 0x03); // read + write
 
       const file = makeFile(0, 0x001F); // own=DXAWR, friend=0, public=0
-      // Even though file says friends have no access, the friend-specific perms should apply
-      expect(checkAccess(file, friend, owner, FileOperationType.Read)).toBe(true);
-      expect(checkAccess(file, friend, owner, FileOperationType.Write)).toBe(true);
+      expect(checkAccess(file, friend, owner, FileOperationType.Read)).toBe(false);
+      expect(checkAccess(file, friend, owner, FileOperationType.Write)).toBe(false);
     });
   });
 

@@ -80,8 +80,8 @@ static ndfs_filesystem_t *pack(uint16_t access)
 static uint8_t access_of(ndfs_filesystem_t *fs, const char *user, uint16_t field13b)
 {
     uint8_t out = 0xFF;
-    if (ndfs_get_file_access(fs, "S3A/S3-F:DATA", cuser_of(fs, user), DIR_IX, field13b, &out) !=
-        NDFS_OK)
+    if (ndfs_get_file_access(fs, "S3A/S3-F:DATA", cuser_of(fs, user), NULL, DIR_IX, field13b,
+                             &out) != NDFS_OK)
     {
         return 0xFE;
     }
@@ -143,16 +143,16 @@ static int test_field_13b_bit_3_cuts_to_read_and_common(void)
     return 0;
 }
 
-static int test_same_user_index_in_another_directory_stops(void)
+static int test_another_directory_without_a_name_stops(void)
 {
     /* The owner test compares the whole CUSER word (060021B-060027B), so S3A's user index in another directory is
-     * not the owner. What SINTRAN does next (060032B-060047B) is not built: the call says so by name. */
+     * not the owner. SINTRAN then looks him up by name (060035B-060047B); with no name given the call stops. */
     ndfs_filesystem_t *fs = pack(word("RWACD", "RWACD", "RWACD"));
     uint8_t out = 0xFF;
     uint16_t other = (uint16_t)(((DIR_IX + 1u) << 8) | (uint16_t)user_index_of(fs, "S3A"));
     TEST_ASSERT_NOT_NULL(fs);
     TEST_ASSERT_EQUAL(NDFS_ERR_OTHER_DIRECTORY,
-                      ndfs_get_file_access(fs, "S3A/S3-F:DATA", other, DIR_IX, 0, &out));
+                      ndfs_get_file_access(fs, "S3A/S3-F:DATA", other, NULL, DIR_IX, 0, &out));
     TEST_ASSERT_EQUAL(0xFF, out);
     ndfs_close(fs);
     return 0;
@@ -165,11 +165,70 @@ static int test_missing_file_and_null_arguments(void)
     TEST_ASSERT_NOT_NULL(fs);
     TEST_ASSERT_EQUAL(
         NDFS_ERR_NOT_FOUND,
-        ndfs_get_file_access(fs, "S3A/NONE:DATA", cuser_of(fs, "S3A"), DIR_IX, 0, &out));
+        ndfs_get_file_access(fs, "S3A/NONE:DATA", cuser_of(fs, "S3A"), NULL, DIR_IX, 0, &out));
     TEST_ASSERT_EQUAL(NDFS_ERR_NULL_PTR,
-                      ndfs_get_file_access(NULL, "S3A/S3-F:DATA", 0, DIR_IX, 0, &out));
+                      ndfs_get_file_access(NULL, "S3A/S3-F:DATA", 0, NULL, DIR_IX, 0, &out));
     TEST_ASSERT_EQUAL(NDFS_ERR_NULL_PTR,
-                      ndfs_get_file_access(fs, "S3A/S3-F:DATA", 0, DIR_IX, 0, NULL));
+                      ndfs_get_file_access(fs, "S3A/S3-F:DATA", 0, NULL, DIR_IX, 0, NULL));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* A user in another directory: GUSEN takes his name, GUSEI looks it up among the in-use users of the file's
+ * directory with COMPS, and GFIAC (060035B-060047B) matches the owner's friend slots against the index found. */
+static uint8_t access_from_elsewhere(ndfs_filesystem_t *fs, const char *name, uint8_t index_at_home)
+{
+    uint8_t out = 0xFF;
+    uint16_t cuser = (uint16_t)(((DIR_IX + 1u) << 8) | index_at_home);
+    if (ndfs_get_file_access(fs, "S3A/S3-F:DATA", cuser, name, DIR_IX, 0, &out) != NDFS_OK)
+    {
+        return 0xFE;
+    }
+    return out;
+}
+
+static int test_another_directory_friend_is_found_by_name(void)
+{
+    /* S3B's index at home (77) says nothing here; his index in this directory names him in S3A's friend slot. */
+    ndfs_filesystem_t *fs = pack(word("RW", "RW", "RWACD"));
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_EQUAL(r("R"), access_from_elsewhere(fs, "S3B", 77));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_another_directory_owner_name_is_not_the_owner(void)
+{
+    /* A user called S3A elsewhere is not the owner (the whole word differs) and is no friend of S3A: public. */
+    ndfs_filesystem_t *fs = pack(word("RW", "RW", "RWACD"));
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_EQUAL(r("RW"), access_from_elsewhere(fs, "S3A", (uint8_t)user_index_of(fs, "S3A")));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_another_directory_needs_the_exact_name(void)
+{
+    /* No match, or a match only as an abbreviation (COMPS), gives public (GFIAC 060043B-060047B). */
+    ndfs_filesystem_t *fs = pack(word("RW", "RWACD", "RWACD"));
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_EQUAL(r("RW"), access_from_elsewhere(fs, "NOBODY", 5));
+    TEST_ASSERT_EQUAL(r("RW"), access_from_elsewhere(fs, "S3", 5));
+    TEST_ASSERT_EQUAL(r("RW"), access_from_elsewhere(fs, "S3BX", 5));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_another_directory_index_0_gets_public(void)
+{
+    /* SYSTEM is index 0 here. Made a friend of S3A, he gets the friend group from this directory, but from another
+     * directory index 0 gives public (GFIAC 060043B-060047B). */
+    ndfs_filesystem_t *fs = pack(word("N", "RWACD", "RWACD"));
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_EQUAL(0, user_index_of(fs, "SYSTEM"));
+    TEST_ASSERT_OK(ndfs_add_friend(fs, "S3A", "SYSTEM", "RWACD"));
+    TEST_ASSERT_EQUAL(r("RWACD"), access_of(fs, "SYSTEM", 0));
+    TEST_ASSERT_EQUAL(0, access_from_elsewhere(fs, "SYSTEM", 0));
     ndfs_close(fs);
     return 0;
 }
@@ -184,6 +243,10 @@ void run_file_access_tests(void)
     RUN_TEST(test_owner_gets_owner_group_only);
     RUN_TEST(test_system_has_no_bypass);
     RUN_TEST(test_field_13b_bit_3_cuts_to_read_and_common);
-    RUN_TEST(test_same_user_index_in_another_directory_stops);
+    RUN_TEST(test_another_directory_without_a_name_stops);
+    RUN_TEST(test_another_directory_friend_is_found_by_name);
+    RUN_TEST(test_another_directory_owner_name_is_not_the_owner);
+    RUN_TEST(test_another_directory_needs_the_exact_name);
+    RUN_TEST(test_another_directory_index_0_gets_public);
     RUN_TEST(test_missing_file_and_null_arguments);
 }

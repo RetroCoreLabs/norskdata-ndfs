@@ -18,6 +18,37 @@ import { UserFriend } from './user-friend.js';
 import { AccessPermissions, PERM_READ, PERM_WRITE, PERM_APPEND, PERM_EXECUTE, PERM_DELETE } from './access-permissions.js';
 
 /**
+ * The 5 rights bits one user has to a file, as SINTRAN's GFIAC (S3FS 057771B) works them out.
+ *
+ * Owner: the owner group only. Friend (an in-use slot of the owner's 8 naming userIndex): the file's friend group AND
+ * the slot's rights (bits 12-8). Anyone else, SYSTEM included: public. Nothing falls back to public (lane 2 S3OW1,
+ * S3AC2, S3AC3, S3SY2).
+ *
+ * @param file The file's object entry.
+ * @param userIndex The user's index in the file's directory.
+ * @param owner The owner's user entry, or null when it is not found.
+ * @param isOwner Whether the user is the owner; undefined means "userIndex equals the file's owner index" (same
+ *   directory). NdfsFileSystem.getFileAccess passes it for a user in another directory.
+ * @param mayBeFriend False when the user is not found in the file's directory: public only.
+ * @returns The rights, 5 bits.
+ */
+export function fileRights(
+  file: ObjectEntry,
+  userIndex: number,
+  owner: UserEntry | null,
+  isOwner?: boolean,
+  mayBeFriend = true,
+): number {
+  const own = isOwner ?? userIndex === file.userIndex;
+  if (own) return file.accessBits & 0x1f;
+  if (mayBeFriend && owner) {
+    const slot = owner.getFriend(userIndex);
+    if (slot) return ((file.accessBits >> 5) & 0x1f) & ((slot.bits >> 8) & 0x1f);
+  }
+  return (file.accessBits >> 10) & 0x1f;
+}
+
+/**
  * Determine the access level for a user relative to a file.
  */
 export function getAccessLevel(
@@ -61,8 +92,10 @@ function operationToPermBit(operation: FileOperationType): number {
 }
 
 /**
- * Check if a user can perform an operation on a file.
- * Friend-specific permissions override file-level friend permissions.
+ * Check if a user can perform an operation on a file (the rights from fileRights()).
+ *
+ * CORRECTED 2026-12-20: this said friend-specific permissions override the file's friend group. SINTRAN ANDs them
+ * (lane 2 S3AC2; GFIAC, S3FS 057771B).
  */
 export function checkAccess(
   file: ObjectEntry,
@@ -78,28 +111,11 @@ export function checkAccess(
     return perms.hasPermission(FileAccessType.Own, operationToPermBit(operation));
   }
 
-  // Friend: check friend-specific permissions first
+  // Friend: the file's friend group AND the friend slot's own rights, with no fall back to public. Measured, lane 2
+  // S3AC2: file RW,RW,RWACD and friend setting R gave read but NOT WRITE ACCESS (GFIAC, S3FS 057771B). Until 2026-12-20
+  // the slot replaced the file's friend group here.
   if (accessLevel === FileAccessType.Friend) {
-    const friendEntry = getFriendPermissions(user, owner);
-    if (friendEntry && friendEntry.entryUsed) {
-      // Friend-specific permissions override file-level
-      switch (operation) {
-        case FileOperationType.Read:
-          return friendEntry.readAccess;
-        case FileOperationType.Write:
-        case FileOperationType.Delete:
-          return friendEntry.writeAccess;
-        case FileOperationType.Append:
-          return friendEntry.appendAccess;
-        case FileOperationType.Execute:
-          return friendEntry.commonAccess;
-        case FileOperationType.List:
-          return friendEntry.directoryAccess;
-      }
-    }
-    // Fall through to file-level friend permissions
-    const perms = new AccessPermissions(file.accessBits);
-    return perms.hasPermission(FileAccessType.Friend, operationToPermBit(operation));
+    return ((fileRights(file, user.userIndex, owner) >> operationToPermBit(operation)) & 1) === 1;
   }
 
   // Public

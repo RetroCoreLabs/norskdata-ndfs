@@ -134,3 +134,8 @@ class QuotaError(NdfsError):
 
     SINTRAN's error 75B (CUSED, S3FS 055227B-055240B); row 45. Nothing is written.
     """
+
+
+class OtherDirectoryError(NdfsError):
+    """get_file_access only: the user is in another directory than the file and no name was given to find him by in
+    the file's directory (GFIAC, S3FS 060035B-060047B)."""

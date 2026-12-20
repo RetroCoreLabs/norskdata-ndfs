@@ -635,6 +635,9 @@ ndfs_error_t ndfs_set_file_access(ndfs_filesystem_t *fs, const char *path,
  *    own rights;
  *  - everyone else, SYSTEM included, gets the public group;
  *  - none of these falls back to public;
+ *  - a user in another directory is looked up in this one by his EXACT name (GUSEN 055111B, GUSEI 053740B,
+ *    COMPS 041552B; GFIAC 060035B-060047B). Found with an index other than 0, the owner's friend slots are matched
+ *    against that index; he is never the owner. Not found, found only as an abbreviation, or index 0: public;
  *  - when bit 3 of the device's field 13B is set, every group is cut to read and common. What that bit means is not
  *    known; it is not the drive's write protection.
  *
@@ -642,16 +645,18 @@ ndfs_error_t ndfs_set_file_access(ndfs_filesystem_t *fs, const char *path,
  * @param path              The file, "USER/NAME:TYPE".
  * @param cuser             The user as SINTRAN's CUSER holds it: the directory index in the high byte, the user
  *                          index in the low byte.
+ * @param user_name         The user's name as his own directory stores it. Used only when he is in another
+ *                          directory (the high byte of cuser is not directory_index); may be NULL otherwise.
  * @param directory_index   This pack's directory index in the running SINTRAN (the high byte of the file's
  *                          object index).
  * @param device_field_13b  Field 13B of the device-table entry of the device the pack is on.
  * @param out_rights        Receives the rights, NDFS_ACC_* bits.
  * @return NDFS_OK, NDFS_ERR_NULL_PTR, NDFS_ERR_NOT_FOUND (no such file), or NDFS_ERR_OTHER_DIRECTORY (the user is in
- *         another directory; that case is not built).
+ *         another directory and user_name is NULL).
  */
 ndfs_error_t ndfs_get_file_access(const ndfs_filesystem_t *fs, const char *path, uint16_t cuser,
-                                  uint8_t directory_index, uint16_t device_field_13b,
-                                  uint8_t *out_rights);
+                                  const char *user_name, uint8_t directory_index,
+                                  uint16_t device_field_13b, uint8_t *out_rights);
 
 /**
  * Set the three dates of a file (packed ND timestamps, see nd_time.h) and persist the change.
