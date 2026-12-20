@@ -623,6 +623,37 @@ ndfs_error_t ndfs_set_file_access(ndfs_filesystem_t *fs, const char *path,
                                   uint16_t access_bits);
 
 /**
+ * Work out what one user may do with a file, as SINTRAN's GFIAC (S3FS 057771B) does.
+ *
+ * This only answers the question; no other call of this library checks it. Every other call is still a full-rights
+ * operator call.
+ *
+ * The rules, measured on lane 2 and read in the carve (nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row
+ * 76 and the runs below it):
+ *  - the owner (the same user in the same directory) gets the file's owner group only;
+ *  - a friend (an in-use slot of the owner's 8 that names the user) gets the file's friend group AND the slot's
+ *    own rights;
+ *  - everyone else, SYSTEM included, gets the public group;
+ *  - none of these falls back to public;
+ *  - when bit 3 of the device's field 13B is set, every group is cut to read and common. What that bit means is not
+ *    known; it is not the drive's write protection.
+ *
+ * @param fs                The file system.
+ * @param path              The file, "USER/NAME:TYPE".
+ * @param cuser             The user as SINTRAN's CUSER holds it: the directory index in the high byte, the user
+ *                          index in the low byte.
+ * @param directory_index   This pack's directory index in the running SINTRAN (the high byte of the file's
+ *                          object index).
+ * @param device_field_13b  Field 13B of the device-table entry of the device the pack is on.
+ * @param out_rights        Receives the rights, NDFS_ACC_* bits.
+ * @return NDFS_OK, NDFS_ERR_NULL_PTR, NDFS_ERR_NOT_FOUND (no such file), or NDFS_ERR_OTHER_DIRECTORY (the user is in
+ *         another directory; that case is not built).
+ */
+ndfs_error_t ndfs_get_file_access(const ndfs_filesystem_t *fs, const char *path, uint16_t cuser,
+                                  uint8_t directory_index, uint16_t device_field_13b,
+                                  uint8_t *out_rights);
+
+/**
  * Set the three dates of a file (packed ND timestamps, see nd_time.h) and persist the change.
  * A date of 0 ("not set") leaves the date the file has.
  * @param path     File path "USER/NAME:TYPE".

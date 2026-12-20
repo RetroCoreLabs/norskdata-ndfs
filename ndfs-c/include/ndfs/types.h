@@ -52,9 +52,11 @@ typedef int ndfs_error_t;
 #define NDFS_ERR_OBJ_BLOCKS_FULL -16
 #define NDFS_ERR_OBJ_BLOCKS_MAX  -17
 
-/* Growing a user into another object block would land on another user's pages:
- * user U's block n occupies exactly the pages of user (n*64 + U)'s FIRST block.
- * See docs/NDFS-OBJECT-BLOCKS-SPEC.md section 6. */
+/* Growing a user into another object block would land on another user's pages: in the model of
+ * docs/NDFS-OBJECT-BLOCKS-SPEC.md section 6, user U's block n sat exactly on user (n*64 + U)'s FIRST block.
+ * Neither placement in ndfs-c does that: SINTRAN's (n*2048 + U*8, the default) puts every later block above all
+ * first blocks, and NDFS_PLACEMENT_K_RECORD skips other users' homes. No call of ndfs-c returns this code (checked
+ * 2026-12-20); it is kept for callers that name it. */
 #define NDFS_ERR_OBJ_BLOCK_COLLISION -18
 
 /* The file is open (its object entry's current open count, bytes 36-37, is not 0): SINTRAN's DELETE-FILE refuses
@@ -64,6 +66,10 @@ typedef int ndfs_error_t;
 /* Strict quota mode only (ndfs_set_strict_quota): the write needs more pages than the user has left of its
  * reservation; SINTRAN's error 75B (CUSED, S3FS 055227B-055240B). Nothing is written. */
 #define NDFS_ERR_QUOTA           -20
+
+/* ndfs_get_file_access only: the caller is in another directory than the file. SINTRAN then looks the caller up in
+ * the file's directory (GFIAC 060032B-060047B); that lookup is not built in this library, so the call stops here. */
+#define NDFS_ERR_OTHER_DIRECTORY -21
 
 /* ── Constants ───────────────────────────────────────────────────── */
 

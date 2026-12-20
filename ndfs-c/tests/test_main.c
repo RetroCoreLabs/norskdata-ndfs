@@ -31,6 +31,7 @@ extern void run_fsck_tests(void);
 extern void run_alloc_rules_tests(void);
 extern void run_open_file_tests(void);
 extern void run_object_update_tests(void);
+extern void run_file_access_tests(void);
 extern void run_contiguous_file_tests(void);
 extern void run_xat_tests(void);
 extern void run_xat_copy_tests(void);
@@ -76,6 +77,7 @@ int main(void)
     run_ndtool_image_file_tests();
     run_open_file_tests();
     run_object_update_tests();
+    run_file_access_tests();
 
     TEST_SUITE_REPORT();
 

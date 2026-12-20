@@ -3995,6 +3995,87 @@ ndfs_error_t ndfs_get_object_entries(const ndfs_filesystem_t *fs,
     return NDFS_OK;
 }
 
+ndfs_error_t ndfs_get_file_access(const ndfs_filesystem_t *fs, const char *path, uint16_t cuser,
+                                  uint8_t directory_index, uint16_t device_field_13b,
+                                  uint8_t *out_rights)
+{
+    /* GFIAC, S3FS 057771B (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/
+     * 057771-GFIAC/README.md; nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 76). */
+    const ndfs_object_entry_t *file;
+    uint8_t caller_user;
+    uint8_t rights;
+    int k;
+
+    if (fs == NULL || path == NULL || out_rights == NULL)
+    {
+        return NDFS_ERR_NULL_PTR;
+    }
+    k = find_object(fs, path);
+    if (k < 0)
+    {
+        return NDFS_ERR_NOT_FOUND;
+    }
+    file = &fs->objects[k];
+
+    /* A caller in another directory: SINTRAN looks the caller up again in the file's directory (060032B-060047B).
+     * That lookup is not built here, so the case stops by name instead of being answered as if it were this
+     * directory. */
+    if ((uint8_t)(cuser >> 8) != directory_index)
+    {
+        return NDFS_ERR_OTHER_DIRECTORY;
+    }
+    caller_user = (uint8_t)(cuser & 0xFFu);
+
+    if (caller_user == file->user_index)
+    {
+        /* Owner: the whole CUSER word equals the file's object index word (060021B-060027B), so the same user in
+         * the same directory. The owner group only, no fall back to public (lane 2 S3OW1). */
+        rights = (uint8_t)((file->access_bits >> NDFS_ACC_OWN_SHIFT) & NDFS_ACC_TIER_MASK);
+    }
+    else
+    {
+        /* Friend: an in-use slot among the owner's 8 that names the caller. The file's friend group AND the
+         * slot's own rights (bits 12-8), with no fall back to public (S3AC2). Anyone else, SYSTEM included, gets
+         * the public group (S3AC3, S3SY2). */
+        int owner = find_user_by_index(fs, file->user_index);
+        bool is_friend = false;
+        uint8_t friend_rights = 0;
+        int f;
+
+        if (owner >= 0)
+        {
+            for (f = 0; f < NDFS_MAX_FRIENDS; f++)
+            {
+                const ndfs_user_friend_t *slot = &fs->users[owner].friends[f];
+                if (ndfs_uf_is_active(slot) && ndfs_uf_friend_index(slot) == caller_user)
+                {
+                    is_friend = true;
+                    friend_rights = (uint8_t)((slot->bits >> 8) & NDFS_ACC_TIER_MASK);
+                    break;
+                }
+            }
+        }
+        if (is_friend)
+        {
+            rights = (uint8_t)(((file->access_bits >> NDFS_ACC_FRIEND_SHIFT) & NDFS_ACC_TIER_MASK) &
+                               friend_rights);
+        }
+        else
+        {
+            rights = (uint8_t)((file->access_bits >> NDFS_ACC_PUBLIC_SHIFT) & NDFS_ACC_TIER_MASK);
+        }
+    }
+
+    /* Device-table field 13B bit 3 SET: every group is cut to read and common (060014B BSKP ONE 30). What the bit
+     * means is not known; it is not the drive's write protection (lane 2 S3WP2-S3WP3: 020401B either way). */
+    if ((device_field_13b & (1u << 3)) != 0)
+    {
+        rights &= (uint8_t)(NDFS_ACC_READ | NDFS_ACC_COMMON);
+    }
+    *out_rights = rights;
+    return NDFS_OK;
+}
+
 ndfs_error_t ndfs_get_object_entry(const ndfs_filesystem_t *fs,
                                    const char *name,
                                    const char *user_name,
@@ -5490,6 +5571,8 @@ const char *ndfs_strerror(ndfs_error_t err)
         case NDFS_ERR_IO:           return "Block backend I/O failed";
         case NDFS_ERR_FILE_OPEN:    return "File is open";
         case NDFS_ERR_QUOTA:        return "User's reserved pages are used up";
+        case NDFS_ERR_OTHER_DIRECTORY:
+            return "The user is in another directory (not built)";
         default:                    return "Unknown error";
     }
 }

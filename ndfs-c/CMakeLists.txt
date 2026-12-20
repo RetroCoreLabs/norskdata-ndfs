@@ -90,6 +90,7 @@ set(TEST_SOURCES
     tests/test_user_row.c
     tests/test_open_file.c
     tests/test_object_update.c
+    tests/test_file_access.c
     # The ndtool user-listing row formatter, built into the tests so the
     # exact text of `ndtool -u` / shell `users` is checked. It depends on
     # the library headers only, not on the rest of ndtool.
