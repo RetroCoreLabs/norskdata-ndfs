@@ -487,9 +487,12 @@ def test_take_object_blocks_refuses_to_orphan_files():
         fs.write_file(f"{user.user_name}/F{i:04d}:DATA", b"x")
     assert user.allocated_object_blocks == 2
 
-    with pytest.raises(ValueError) as err:
+    # SINTRAN refuses with 052B, USER HAS FILES (lane 2 OBG6; TAOBL/GIOBL). This expected a ValueError naming
+    # "orphan" until 2026-12-20; same change as ndfs-c 983534e.
+    from ndfs.errors import ObjectBlocksInUseError
+
+    with pytest.raises(ObjectBlocksInUseError):
         fs.take_object_blocks(user.user_name, 3)    # would drop max to 1
-    assert "orphan" in str(err.value)
     assert user.max_object_blocks == 4
 
 

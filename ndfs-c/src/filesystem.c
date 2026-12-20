@@ -3862,17 +3862,21 @@ ndfs_error_t ndfs_take_object_blocks(ndfs_filesystem_t *fs, const char *user_nam
      * top allocated block must be empty (else 052B, USER HAS FILES on lane 2, OBG6, and nothing is written) and the
      * allocated count drops with it (OBG6: after DELETE-FILE of the only file of block 1, TAKE left word 27B at 0).
      * SINTRAN tests "empty" on the block's 8 object-file index pointers (FINDX); this library tests it on the user's
-     * entries, which is the same once an emptied object-file page is given back (release_object_dir_page_if_empty);
-     * the index pointers are not used here because where a block past block 0 lies is not settled (nd-lang
-     * object-blocks-on-disc-2026-12-19.md section 5). */
+     * entries (block = file number / 256, from the position: b*2048 + u*8), which is the same once an emptied
+     * object-file page is given back (release_object_dir_page_if_empty). A file in any block at or above the new
+     * maximum refuses, as TAOBL reaches that block first. Until 2026-12-20 this counted the index groups in use, which
+     * let a full block 2 above an empty block 1 through. */
     if (new_max < 1) return NDFS_ERR_OUT_OF_RANGE;
     old_alloc = fs->users[slot].allocated_object_blocks;
     {
-        uint32_t group, in_use = 0;
-        for (group = 0; group < NDFS_MAX_OBJECT_FILE_PTRS; group++) {
-            if (user_uses_group(fs, fs->users[slot].user_index, group)) in_use++;
+        size_t k;
+        for (k = 0; k < fs->object_count; k++) {
+            const ndfs_object_entry_t *o = &fs->objects[k];
+            if (o->user_index == fs->users[slot].user_index &&
+                (int32_t)(o->file_number / NDFS_FILES_PER_OBJECT_BLOCK) >= new_max) {
+                return NDFS_ERR_HAS_FILES;
+            }
         }
-        if (in_use > (uint32_t)new_max) return NDFS_ERR_HAS_FILES;
     }
     if (fs->users[slot].allocated_object_blocks > (uint8_t)new_max) {
         fs->users[slot].allocated_object_blocks = (uint8_t)new_max;

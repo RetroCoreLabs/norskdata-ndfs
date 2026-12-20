@@ -13,7 +13,7 @@ import { describe, it, expect } from 'vitest';
 import { NdfsFileSystem } from '../src/ndfs-filesystem.js';
 import { ObjectFile } from '../src/object-file.js';
 import { UserEntry } from '../src/user-entry.js';
-import { ObjectBlockLimitError } from '../src/errors.js';
+import { ObjectBlockLimitError, ObjectBlocksInUseError } from '../src/errors.js';
 import { computeFileNumber, computeFileNumberKRecord } from '../src/object-entry.js';
 import { ImageTemplate } from '../src/types.js';
 import {
@@ -225,7 +225,9 @@ describe('ObjectBlocks - takeObjectBlocks', () => {
     }
     expect(user.allocatedObjectBlocks).toBe(2);
 
-    expect(() => fs.takeObjectBlocks(user.userName, 3)).toThrow(/orphan/);
+    // SINTRAN refuses with 052B, USER HAS FILES (lane 2 OBG6; TAOBL/GIOBL). This expected an error naming "orphan"
+    // until 2026-12-20; same change as ndfs-c 983534e.
+    expect(() => fs.takeObjectBlocks(user.userName, 3)).toThrow(ObjectBlocksInUseError);
     expect(user.maxObjectBlocks).toBe(4);
   });
 });

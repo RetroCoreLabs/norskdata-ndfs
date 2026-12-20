@@ -112,3 +112,25 @@ def _build_message(
         f"give_object_blocks('{user_name}', n) here, or @GIVE-OBJECT-BLOCKS "
         f"{user_name},n on the machine. The ceiling is 16 blocks = 4096 files."
     )
+
+
+class ObjectBlocksInUseError(NdfsError):
+    """TAKE-OBJECT-BLOCKS refused: a block above the new maximum holds files.
+
+    SINTRAN's error 052B, printed USER HAS FILES on lane 2 (OBG6; TAOBL/GIOBL, S3FS 145064B-145153B). Nothing is written.
+    """
+
+
+class FileOpenError(NdfsError):
+    """A file cannot be deleted while it is open.
+
+    SINTRAN's DLOBJ (S3FS 064146B) refuses with error 105B when the entry's current open count (bytes 36-37) is not 0,
+    and changes nothing (064175B-064201B); nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 57.
+    """
+
+
+class QuotaError(NdfsError):
+    """Strict quota mode only: the write needs more pages than the user has left of its reservation.
+
+    SINTRAN's error 75B (CUSED, S3FS 055227B-055240B); row 45. Nothing is written.
+    """

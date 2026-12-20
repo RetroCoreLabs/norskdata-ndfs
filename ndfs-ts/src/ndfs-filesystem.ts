@@ -28,7 +28,13 @@ import {
   EXTENDED_INFO_OFFSET,
 } from './constants.js';
 import { readUint32BE, writeUint32BE } from './endian.js';
-import { ObjectBlockCollisionError, ObjectBlockLimitError } from './errors.js';
+import {
+  FileOpenError,
+  ObjectBlockCollisionError,
+  ObjectBlockLimitError,
+  ObjectBlocksInUseError,
+  QuotaError,
+} from './errors.js';
 import * as sintran from './sintran.js';
 import { BlockPointer } from './block-pointer.js';
 import { MasterBlock } from './master-block.js';
@@ -79,6 +85,8 @@ export class NdfsFileSystem {
    * OBGK1/OBG13) or 'k_record' (the old rule, NOT what SINTRAN K or L does). See setObjectBlockPlacement.
    */
   private blockPlacement: 'sintran' | 'k_record' = 'sintran';
+  /** setStrictQuota: refuse a write past the reservation, as SINTRAN does (75B), instead of raising it. */
+  private strictQuota = false;
 
   /**
    * Open an NDFS disk image from a buffer.
@@ -341,6 +349,7 @@ export class NdfsFileSystem {
     if (additionalNeeded > 0) {
       const availableToUser = user.pagesReserved - user.pagesUsed;
       if (availableToUser < additionalNeeded) {
+        if (this.strictQuota) throw new QuotaError(`User ${user.userName}: reserved pages are used up (SINTRAN error 75B (CUSED, S3FS 055227B-055240B; nd-lang row 45))`);
         const expansion = additionalNeeded - availableToUser;
         const freeOnDisk = this.bitFile.getFreePages();
         if (freeOnDisk < expansion) {
@@ -365,6 +374,11 @@ export class NdfsFileSystem {
 
     const obj = this.findObject(path);
     if (!obj) throw new Error(`File not found: ${path}`);
+
+    // An open file is not deleted: SINTRAN's DLOBJ (S3FS 064146B) reads the entry first and, when its current open
+    // count (bytes 36-37) is not 0, returns error 105B and changes nothing (064175B-064201B). nd-lang
+    // docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 57.
+    if (obj.currentOpenCount !== 0) throw new FileOpenError(`File is open: ${path} (SINTRAN error 105B)`);
 
     // Resolve the file's real data-block pointers BEFORE freeing them, so the
     // quota refund below can count exactly which pages were real vs. sparse.
@@ -598,20 +612,35 @@ export class NdfsFileSystem {
   }
 
   /**
-   * Lower a user's object-block maximum.
+   * Choose what a write does when the user's reserved pages are not enough.
    *
-   * **This has no SINTRAN equivalent.** No command to remove object blocks is
-   * documented in the manuals, nor was one found while carving the kernel -
-   * consistent with the structure, since a file's number is derived from the
-   * block it sits in, so dropping a block would orphan every file in it. This
-   * exists only so a tool can undo its own grant on an image it is building, and
-   * refuses anything that would strand a file.
+   * Default (false): the reservation is raised to fit, as long as the pack has the pages. Host tools that copy files
+   * onto an image rely on this. Strict (true): refused with QuotaError and nothing written, as SINTRAN does (error
+   * 75B; CUSED, S3FS 055227B-055240B; nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 45). Same as ndfs-c
+   * ndfs_set_strict_quota.
+   */
+  setStrictQuota(strict: boolean): void {
+    this.strictQuota = strict;
+  }
+
+  /**
+   * Lower a user's object-block maximum by `count`, as SINTRAN's @TAKE-OBJECT-BLOCKS does.
+   *
+   * TAOBL/GIOBL (S3FS 145064B-145153B; NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/
+   * routines/144771-GIOBL; lane 2 OBG5, OBG6): below one block is refused, error 174B (ILLEGAL PARAMETER on lane 2);
+   * while the allocated count is above the new maximum, the top allocated block must be empty, else error 052B (USER
+   * HAS FILES on lane 2) and nothing is written; the allocated count drops with each empty block. SINTRAN tests
+   * "empty" on the block's 8 object-file index pointers; this library tests the user's entries (block = file number /
+   * 256), the same once an emptied object page is given back. A file in any block at or above the new maximum refuses
+   * the whole call, as SINTRAN reaches that block first.
+   *
+   * CORRECTED 2026-12-20: this said SINTRAN has no such command and refused anything below the allocated count.
    *
    * @param indexOrName User index, or user name (case-insensitive).
    * @param count Object blocks to remove. Must be 1 or more. Defaults to 1.
    * @returns The user's new maximum object block count.
-   * @throws {Error} when no such user exists, when `count` is below 1, or when
-   * the reduction would drop the maximum below the allocated count.
+   * @throws {Error} when no such user exists, when `count` is below 1, or when the maximum would fall below 1.
+   * @throws {ObjectBlocksInUseError} when a block at or above the new maximum holds files.
    */
   takeObjectBlocks(indexOrName: number | string, count = 1): number {
     this.ensureWritable();
@@ -620,16 +649,17 @@ export class NdfsFileSystem {
 
     const user = this.requireUser(indexOrName);
     const newMax = user.maxObjectBlocks - count;
-    if (newMax < user.allocatedObjectBlocks) {
-      throw new Error(
-        `Cannot take ${count} object block(s) from user ${user.userName}: ` +
-          `${user.allocatedObjectBlocks} of ${user.maxObjectBlocks} are allocated ` +
-          `and hold files. Lowering the maximum below the allocated count would ` +
-          `orphan them.`,
-      );
+    if (newMax < 1) throw new Error('A user must keep at least one object block (SINTRAN error 174B)');
+    for (const e of this.objectFile.getObjects()) {
+      if (e.userIndex === user.userIndex && e.fileNumber >= 0 && Math.floor(e.fileNumber / FILES_PER_OBJECT_BLOCK) >= newMax) {
+        throw new ObjectBlocksInUseError(
+          `Cannot take ${count} object block(s) from user ${user.userName}: block ` +
+            `${Math.floor(e.fileNumber / FILES_PER_OBJECT_BLOCK)} holds files (SINTRAN error 052B, USER HAS FILES)`,
+        );
+      }
     }
-    if (newMax < 1) throw new Error('A user must keep at least one object block');
 
+    if (user.allocatedObjectBlocks > newMax) user.allocatedObjectBlocks = newMax;
     user.maxObjectBlocks = newMax;
     this.writeUserPage(user.userIndex);
     return newMax;
@@ -1898,6 +1928,7 @@ export class NdfsFileSystem {
     // user's quota at once -- there are no holes to discount, unlike an indexed file.
     const availableToUser = user.pagesReserved - user.pagesUsed;
     if (availableToUser < pages) {
+      if (this.strictQuota) throw new QuotaError(`User ${user.userName}: reserved pages are used up (SINTRAN error 75B (CUSED, S3FS 055227B-055240B; nd-lang row 45))`);
       const expansion = pages - availableToUser;
       const freeOnDisk = this.bitFile.getFreePages();
       if (freeOnDisk < expansion) {

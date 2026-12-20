@@ -450,6 +450,30 @@ static int test_take_drops_empty_blocks_and_refuses_used_ones(void)
     return 0;
 }
 
+static int test_take_refuses_a_full_block_above_an_empty_one(void)
+{
+    /* Files in blocks 0 and 2, block 1 emptied. TAOBL lowers the allocated count from the top, so going down to 2
+     * blocks reaches block 2 first, which holds F0512: 052B (USER HAS FILES), nothing written. Counting the index
+     * groups in use (2, not above 2) allowed it until 2026-12-20. */
+    ndfs_filesystem_t *fs = create_pack("TAKE2", 6000);
+    ndfs_object_block_info_t info;
+    int i;
+    char path[32];
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_give_object_blocks(fs, "SYSTEM", 3, NULL));
+    for (i = 0; i <= 2 * NDFS_FILES_PER_OBJECT_BLOCK; i++) TEST_ASSERT_OK(put_file(fs, i));
+    for (i = NDFS_FILES_PER_OBJECT_BLOCK; i < 2 * NDFS_FILES_PER_OBJECT_BLOCK; i++) {
+        (void)snprintf(path, sizeof path, "SYSTEM/F%04d:DATA", i);
+        TEST_ASSERT_OK(ndfs_delete_file(fs, path));
+    }
+    TEST_ASSERT_EQUAL(NDFS_ERR_HAS_FILES, ndfs_take_object_blocks(fs, "SYSTEM", 2, NULL));
+    TEST_ASSERT_OK(ndfs_get_object_block_info(fs, "SYSTEM", &info));
+    TEST_ASSERT_EQUAL(4, info.max_object_blocks);
+    TEST_ASSERT_EQUAL(3, info.allocated_object_blocks);
+    ndfs_close(fs);
+    return 0;
+}
+
 /* ---- Where object block b of user u lives: page b*2048 + u*8 of the object file ----
  * Measured on SINTRAN III VSX/500 L (lane 2 OBG7: block 1 of user 0 at page 2048, sub-index slot 4) and on
  * SINTRAN III VSX/500 K (lane 2 OBGK1 on nd100x BIGDISK0-K-100.IMG: the same, groups 1-3 left empty; the pack as
@@ -853,6 +877,7 @@ void run_object_block_tests(void)
     RUN_TEST(test_subindex_links_index_pages_as_indexed);
     RUN_TEST(test_delete_of_the_last_entry_gives_its_object_page_back);
     RUN_TEST(test_take_drops_empty_blocks_and_refuses_used_ones);
+    RUN_TEST(test_take_refuses_a_full_block_above_an_empty_one);
     RUN_TEST(test_block_one_is_at_page_b2048_plus_u8);
     RUN_TEST(test_user_eight_block_one_is_at_page_2112);
     RUN_TEST(test_k_record_placement_is_still_there_as_an_option);

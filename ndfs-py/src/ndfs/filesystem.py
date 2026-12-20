@@ -33,7 +33,13 @@ from ndfs.constants import (
     EXTENDED_INFO_OFFSET,
 )
 from ndfs.endian import read_uint32_be, write_uint32_be
-from ndfs.errors import ObjectBlockCollisionError, ObjectBlockLimitError
+from ndfs.errors import (
+    FileOpenError,
+    ObjectBlockCollisionError,
+    ObjectBlockLimitError,
+    ObjectBlocksInUseError,
+    QuotaError,
+)
 from ndfs.block_pointer import BlockPointer
 from ndfs.master_block import MasterBlock
 from ndfs.bit_file import BitFile
@@ -117,6 +123,8 @@ class NdfsFileSystem:
         # nd-lang OBGK1/OBG13) or "k_record" (the old rule, NOT what SINTRAN K or L does; an option nothing
         # uses by default). See set_object_block_placement.
         self._block_placement: str = "sintran"
+        # set_strict_quota: refuse a write past the reservation, as SINTRAN does (75B), instead of raising it.
+        self._strict_quota: bool = False
 
         # Load filesystem structures
         self._load_structures()
@@ -347,6 +355,8 @@ class NdfsFileSystem:
         if additional_needed > 0:
             available_to_user = user.pages_reserved - user.pages_used
             if available_to_user < additional_needed:
+                if self._strict_quota:
+                    raise QuotaError(f"User {user.user_name}: reserved pages are used up (SINTRAN error 75B (CUSED, S3FS 055227B-055240B; nd-lang row 45))")
                 expansion = additional_needed - available_to_user
                 free_on_disk = self._bit_file.get_free_pages()
                 if free_on_disk < expansion:
@@ -370,6 +380,12 @@ class NdfsFileSystem:
         obj = self._find_object(path)
         if obj is None:
             raise FileNotFoundError(f"File not found: {path}")
+
+        # An open file is not deleted: SINTRAN's DLOBJ (S3FS 064146B) reads the entry first and, when its current
+        # open count (bytes 36-37) is not 0, returns error 105B and changes nothing (064175B-064201B). nd-lang
+        # docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md row 57.
+        if obj.current_open_count != 0:
+            raise FileOpenError(f"File is open: {path} (SINTRAN error 105B)")
 
         # Count real (non-sparse) data pages BEFORE freeing -- _free_file_blocks
         # only marks bitmap entries free, it doesn't zero the index/data page
@@ -1729,18 +1745,31 @@ class NdfsFileSystem:
         self._write_user_page(user.user_index)
         return new_max
 
+    def set_strict_quota(self, strict: bool) -> None:
+        """Choose what a write does when the user's reserved pages are not enough.
+
+        Default (False): the reservation is raised to fit, as long as the pack has the pages. Host tools that copy
+        files onto an image rely on this. Strict (True): refused with QuotaError and nothing written, as SINTRAN
+        does (error 75B; CUSED, S3FS 055227B-055240B; nd-lang docs/measurements/s3fs-vs-ndfs-c-2026-12-19.md
+        row 45). Same as ndfs-c ndfs_set_strict_quota.
+        """
+        self._strict_quota = bool(strict)
+
     def take_object_blocks(self, user_name_or_index, count: int = 1) -> int:
-        """Lower a user's object-block maximum by *count*.
+        """Lower a user's object-block maximum by *count*, as SINTRAN's @TAKE-OBJECT-BLOCKS does.
 
-        **This has no SINTRAN equivalent.** No command to remove object blocks is
-        documented in the manuals or was found while carving the kernel, and that
-        is consistent with the structure: file numbers are stable identifiers
-        derived from the block a file sits in, so dropping a block would orphan
-        every file in it. This exists only so a tool can undo its own grant on an
-        image it is building, and it refuses anything that would strand a file.
+        TAOBL/GIOBL (S3FS 145064B-145153B; NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/
+        file-system-s3fs/routines/144771-GIOBL; lane 2 OBG5, OBG6):
 
-        The maximum can never fall below the number of blocks actually allocated,
-        nor below 1.
+        - below one block is refused, error 174B (ILLEGAL PARAMETER on lane 2, OBG5);
+        - while the allocated count is above the new maximum, the top allocated block must be empty, else error 052B
+          (USER HAS FILES on lane 2, OBG6) and nothing is written; the allocated count drops with each empty block.
+
+        SINTRAN tests "empty" on the block's 8 object-file index pointers; this library tests it on the user's
+        entries (block = file number // 256), which is the same once an emptied object page is given back. A file in
+        any block at or above the new maximum refuses the whole call, as SINTRAN reaches that block first.
+
+        CORRECTED 2026-12-20: this said SINTRAN has no such command and refused anything below the allocated count.
 
         Args:
             user_name_or_index: User name (case-insensitive) or user index.
@@ -1750,8 +1779,8 @@ class NdfsFileSystem:
             The user's new maximum object block count.
 
         Raises:
-            ValueError: If no such user exists, if *count* is below 1, or if the
-                reduction would drop the maximum below the allocated count.
+            ValueError: If no such user exists, if *count* is below 1, or if the maximum would fall below 1.
+            ObjectBlocksInUseError: If a block at or above the new maximum holds files.
         """
         self._ensure_writable()
         if count < 1:
@@ -1759,16 +1788,17 @@ class NdfsFileSystem:
 
         user = self._require_user(user_name_or_index)
         new_max = user.max_object_blocks - count
-        if new_max < user.allocated_object_blocks:
-            raise ValueError(
-                f"Cannot take {count} object block(s) from user {user.user_name}: "
-                f"{user.allocated_object_blocks} of {user.max_object_blocks} are "
-                "allocated and hold files. Lowering the maximum below the allocated "
-                "count would orphan them."
-            )
         if new_max < 1:
-            raise ValueError("A user must keep at least one object block")
+            raise ValueError("A user must keep at least one object block (SINTRAN error 174B)")
+        for e in self._object_file.get_objects():
+            if e.user_index == user.user_index and e.file_number >= 0 and e.file_number // FILES_PER_OBJECT_BLOCK >= new_max:
+                raise ObjectBlocksInUseError(
+                    f"Cannot take {count} object block(s) from user {user.user_name}: block "
+                    f"{e.file_number // FILES_PER_OBJECT_BLOCK} holds files (SINTRAN error 052B, USER HAS FILES)"
+                )
 
+        if user.allocated_object_blocks > new_max:
+            user.allocated_object_blocks = new_max
         user.max_object_blocks = new_max
         self._write_user_page(user.user_index)
         return new_max
@@ -2059,6 +2089,8 @@ class NdfsFileSystem:
         # user's quota at once -- there are no holes to discount, unlike an indexed file.
         available_to_user = user.pages_reserved - user.pages_used
         if available_to_user < pages:
+            if self._strict_quota:
+                raise QuotaError(f"User {user.user_name}: reserved pages are used up (SINTRAN error 75B (CUSED, S3FS 055227B-055240B; nd-lang row 45))")
             expansion = pages - available_to_user
             free_on_disk = self._bit_file.get_free_pages()
             if free_on_disk < expansion:
