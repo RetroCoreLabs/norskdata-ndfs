@@ -1,0 +1,29 @@
+# House C standard (c-coding-standard skill, reference/tooling.md section 2; same keys as nd100x).
+# Apply to changed lines only:  git clang-format --diff origin/main
+# Never reformat a whole existing file inside a functional commit.
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+BreakBeforeBraces: Allman
+IndentCaseLabels: false
+PointerAlignment: Right
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AlignConsecutiveMacros: true
+AlignTrailingComments: true
+SortIncludes: Never
+ReflowComments: false
+IndentPPDirectives: None
+MaxEmptyLinesToKeep: 2
+# The house file also sets these three. clang-format 14.0.0 (Ubuntu 22.04, the version in use here) stops with
+# "unknown key" on each of them, checked 2026-12-20, and then formats nothing. Turn them on with clang-format 16 or
+# newer:
+# InsertNewlineAtEOF: true
+# LineEnding: LF
+# InsertBraces: true
