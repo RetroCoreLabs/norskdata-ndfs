@@ -139,7 +139,8 @@ describe('WriteOperations', () => {
     expect(fs.getFreePages()).toBeLessThan(freeBefore);
 
     fs.deleteFile('SYSTEM/TODELETE:DATA');
-    expect(fs.getFreePages()).toBe(freeBefore);
+    // The file was the user's only one, so its object page is now empty and SINTRAN gives it back and stops charging it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+    expect(fs.getFreePages()).toBe(freeBefore + 1);
   });
 
   it('delete file updates user pages_used', () => {
@@ -150,8 +151,8 @@ describe('WriteOperations', () => {
 
     fs.deleteFile('SYSTEM/DELME:DATA');
     const userAfterDelete = fs.getUser(0)!;
-    // Back to what it was before the file; SYSTEM's object data page (1) stays charged.
-    expect(userAfterDelete.pagesUsed).toBe(1);
+    // The file was the user's only one, so its object page is now empty and SINTRAN gives it back and stops charging it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+    expect(userAfterDelete.pagesUsed).toBe(0);
   });
 
   it('rename file, verify new name readable', () => {

@@ -119,8 +119,9 @@ describe('Stress', () => {
       fs.deleteFile(`SYSTEM/FILE${i}:DATA`);
     }
 
-    // Free pages should be back to initial
-    expect(fs.getFreePages()).toBe(initialFree);
+    // Free pages are back to the start plus SYSTEM's emptied object page: after the last delete it holds no entry,
+    // so SINTRAN gives it back (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+    expect(fs.getFreePages()).toBe(initialFree + 1);
 
     // Used + free should equal total
     const total = 200;

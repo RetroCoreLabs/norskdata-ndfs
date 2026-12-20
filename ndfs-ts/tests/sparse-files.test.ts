@@ -178,7 +178,8 @@ describe('SparseFileQuotaAccounting', () => {
     fs.deleteFile('SYSTEM/DELETEME:DAT');
 
     const after = pagesUsedFor(fs, 'SYSTEM');
-    expect(after).toBe(before);
+    // The file was the user's only one, so its object page is now empty and SINTRAN gives it back and stops charging it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+    expect(after).toBe(before - 1);
   });
 
   it('overwriting with a larger then smaller real file tracks the new real page count each time', () => {

@@ -41,7 +41,8 @@ import { parseAccessRights } from './access-permissions.js';
 import { ndTimeNow } from './nd-time.js';
 import {
   ObjectEntry,
-  computeFileNumber,
+  assignFileNumber,
+  setBlockBits,
   ACCESS_DEFAULT,
   FT_INDEXED,
   FT_CONTIGUOUS,
@@ -73,6 +74,11 @@ export class NdfsFileSystem {
   private unreadableBitFilePages = 0;
   private userFile: UserFile = new UserFile();
   private objectFile: ObjectFile = new ObjectFile();
+  /**
+   * Where a new object block goes: 'sintran' (the default, block b at pages b*2048 + u*8, measured nd-lang
+   * OBGK1/OBG13) or 'k_record' (the old rule, NOT what SINTRAN K or L does). See setObjectBlockPlacement.
+   */
+  private blockPlacement: 'sintran' | 'k_record' = 'sintran';
 
   /**
    * Open an NDFS disk image from a buffer.
@@ -383,7 +389,7 @@ export class NdfsFileSystem {
     const freedIndex = obj.objectIndex;
     const owner = obj.userIndex;
     this.objectFile.removeObject(obj.objectIndex);
-    this.writeObjectPage(freedIndex);
+    if (!this.releaseObjectDirPageIfEmpty(freedIndex, owner)) this.writeObjectPage(freedIndex);
     this.writeUserPage(owner);
     this.writeBitFile();
   }
@@ -515,6 +521,7 @@ export class NdfsFileSystem {
       user.maxObjectBlocks,
       user.allocatedObjectBlocks,
       groupAvailable,
+      this.blockPlacement,
     );
 
     if (slot < 0) {
@@ -1379,25 +1386,31 @@ export class NdfsFileSystem {
    * object index (slot = user*8 .. user*8+7, in the user's group of 64). Each is charged to the user.
    */
   private countUserObjectPages(userIndex: number): number {
+    // Every block the user can have: block b is index group 4b + user/64 (pages b*2048 + user*8, lane 2
+    // OBGK1/OBG13), and every object page is charged to its user (row 27). Counting only block 0 left a block-1
+    // object page out.
     const mb = this.masterBlock;
     if (!mb.objectFilePointer || !mb.objectFilePointer.isValid()) return 0;
-    const group = Math.floor(userIndex / USERS_PER_INDEX_BLOCK);
+    const home = Math.floor(userIndex / USERS_PER_INDEX_BLOCK);
     const first = (userIndex % USERS_PER_INDEX_BLOCK) * PAGES_PER_OBJECT_BLOCK;
-    let indexPage: Uint8Array;
-    if (mb.objectFilePointer.type === PointerType.Indexed) {
-      if (group !== 0) return 0;
-      indexPage = this.readPage(mb.objectFilePointer.blockId);
-    } else if (mb.objectFilePointer.type === PointerType.SubIndexed) {
-      const subPage = this.readPage(mb.objectFilePointer.blockId);
-      const gp = BlockPointer.fromBytes(subPage, group * 4);
-      if (!gp.isValid()) return 0;
-      indexPage = this.readPage(gp.blockId);
-    } else {
-      return 0;
-    }
     let count = 0;
-    for (let k = 0; k < PAGES_PER_OBJECT_BLOCK; k++) {
-      if (BlockPointer.fromBytes(indexPage, (first + k) * 4).isValid()) count++;
+    for (let b = 0; b < MAX_OBJECT_BLOCKS; b++) {
+      const group = b * 4 + home;
+      let indexPage: Uint8Array;
+      if (mb.objectFilePointer.type === PointerType.Indexed) {
+        if (group !== 0) break;
+        indexPage = this.readPage(mb.objectFilePointer.blockId);
+      } else if (mb.objectFilePointer.type === PointerType.SubIndexed) {
+        const subPage = this.readPage(mb.objectFilePointer.blockId);
+        const gp = BlockPointer.fromBytes(subPage, group * 4);
+        if (!gp.isValid()) continue;
+        indexPage = this.readPage(gp.blockId);
+      } else {
+        return 0;
+      }
+      for (let k = 0; k < PAGES_PER_OBJECT_BLOCK; k++) {
+        if (BlockPointer.fromBytes(indexPage, (first + k) * 4).isValid()) count++;
+      }
     }
     return count;
   }
@@ -1636,14 +1649,14 @@ export class NdfsFileSystem {
    * user's region grows as needed). The page index in the object-file index
    * block is objectIndex/32; for user U that maps to slots U*8..U*8+7.
    */
-  private ensureObjectDirPage(objectIndex: number): void {
+  private ensureObjectDirPage(objectIndex: number, ownerUser?: number): void {
     const mb = this.masterBlock;
     if (!mb.objectFilePointer || !mb.objectFilePointer.isValid()) return;
     const pageIdx = Math.floor(objectIndex / ENTRIES_PER_PAGE);
 
     if (mb.objectFilePointer.type === PointerType.Indexed && pageIdx < MAX_OBJECT_FILE_POINTERS) {
       // Fits in the existing single-level index -- original behavior, unchanged.
-      this.ensureObjectDirPageInGroup(mb.objectFilePointer.blockId, pageIdx, pageIdx);
+      this.ensureObjectDirPageInGroup(mb.objectFilePointer.blockId, pageIdx, pageIdx, ownerUser);
       return;
     }
 
@@ -1661,7 +1674,9 @@ export class NdfsFileSystem {
       this.bitFile.markBlockUsed(subIndexBlock);
 
       const subIndexBuffer = new Uint8Array(NDFS_PAGE_SIZE);
-      new BlockPointer(oldIndexBlockId, PointerType.Contiguous).toBytes(subIndexBuffer, 0);
+      // An index page linked into the sub-index page is an INDEXED pointer (040000B), as SINTRAN's WINDX writes it
+      // (S3FS 052725B) and lane 2 OBG7 shows it (nd-lang s3fs-vs-ndfs-c-2026-12-19.md row 31).
+      new BlockPointer(oldIndexBlockId, PointerType.Indexed).toBytes(subIndexBuffer, 0);
       this.writePage(subIndexBlock, subIndexBuffer);
 
       mb.objectFilePointer = new BlockPointer(subIndexBlock, PointerType.SubIndexed);
@@ -1678,11 +1693,11 @@ export class NdfsFileSystem {
       if (ib < 0) throw new Error('No free block for object-file group index page');
       this.bitFile.markBlockUsed(ib);
       this.writePage(ib, new Uint8Array(NDFS_PAGE_SIZE));
-      new BlockPointer(ib, PointerType.Contiguous).toBytes(subPage, subIdx * 4);
+      new BlockPointer(ib, PointerType.Indexed).toBytes(subPage, subIdx * 4); // row 31, as above
       this.writePage(mb.objectFilePointer.blockId, subPage);
-      subPtr = new BlockPointer(ib, PointerType.Contiguous);
+      subPtr = new BlockPointer(ib, PointerType.Indexed);
     }
-    this.ensureObjectDirPageInGroup(subPtr.blockId, innerIdx, pageIdx);
+    this.ensureObjectDirPageInGroup(subPtr.blockId, innerIdx, pageIdx, ownerUser);
   }
 
   /**
@@ -1690,7 +1705,12 @@ export class NdfsFileSystem {
    * (either the object file's top-level block, or one SubIndexed group's own
    * index block) exists, allocating and linking it on demand.
    */
-  private ensureObjectDirPageInGroup(indexBlockId: number, pageIdx: number, globalPageIdx: number): void {
+  private ensureObjectDirPageInGroup(
+    indexBlockId: number,
+    pageIdx: number,
+    globalPageIdx: number,
+    ownerUser?: number,
+  ): void {
     const indexPage = this.readPage(indexBlockId);
     const ptr = BlockPointer.fromBytes(indexPage, pageIdx * 4);
     if (ptr.isValid()) return; // already allocated and linked
@@ -1698,11 +1718,14 @@ export class NdfsFileSystem {
     const blk = this.bitFile.findFreeHint();
     if (blk < 0) throw new Error('No free blocks for object directory page');
     this.bitFile.markBlockUsed(blk);
-    // SINTRAN charges an object data page to its owner (8 pages per user, 64 users per index block).
-    const ownerUser =
+    // SINTRAN charges a new object page to the user whose entry it will hold (WOBJE 056033B, CUSED +1; nd-lang
+    // s3fs-vs-ndfs-c-2026-12-19.md row 27). Working it out from the page's position names the wrong user for any
+    // block past block 0, so the caller gives it.
+    const chargeTo =
+      ownerUser ??
       Math.floor(globalPageIdx / PAGES_PER_INDEX_BLOCK) * USERS_PER_INDEX_BLOCK +
-      Math.floor((globalPageIdx % PAGES_PER_INDEX_BLOCK) / PAGES_PER_OBJECT_BLOCK);
-    const owner = this.userFile.getUser(ownerUser);
+        Math.floor((globalPageIdx % PAGES_PER_INDEX_BLOCK) / PAGES_PER_OBJECT_BLOCK);
+    const owner = this.userFile.getUser(chargeTo);
     if (owner) owner.pagesUsed++;
     this.writePage(blk, new Uint8Array(NDFS_PAGE_SIZE));
     new BlockPointer(blk, PointerType.Contiguous).toBytes(indexPage, pageIdx * 4);
@@ -1749,7 +1772,7 @@ export class NdfsFileSystem {
     // Choose the object slot inside the owning user's region, and make sure
     // that user's directory page exists, before allocating file data.
     const slot = this.allocateUserObjectSlot(user);
-    this.ensureObjectDirPage(slot);
+    this.ensureObjectDirPage(slot, user.userIndex);
 
     const { topBlockId, pointerType, indexBlocksUsed } = this.allocateAndWriteData(fileData, dataPages, holes);
 
@@ -1763,7 +1786,8 @@ export class NdfsFileSystem {
     // span several object blocks, each a whole index block apart. Compute it on
     // create as well as on load, or a freshly created file reports 0 until the
     // image is reloaded.
-    entry.fileNumber = computeFileNumber(entry.objectIndex, entry.userIndex);
+    assignFileNumber(entry);
+    setBlockBits(entry);
     entry.userName = user.userName;
     // pagesInFile counts the pages ACTUALLY ALLOCATED, not the logical extent.
     //
@@ -1886,7 +1910,7 @@ export class NdfsFileSystem {
     }
 
     const slot = this.allocateUserObjectSlot(user);
-    this.ensureObjectDirPage(slot);
+    this.ensureObjectDirPage(slot, user.userIndex);
 
     // The defining property: one run, no index block. findFreeBlockRange is the only
     // allocator that can promise consecutive blocks -- the sparse allocator picks each
@@ -1916,7 +1940,8 @@ export class NdfsFileSystem {
     // span several object blocks, each a whole index block apart. Compute it on
     // create as well as on load, or a freshly created file reports 0 until the
     // image is reloaded.
-    entry.fileNumber = computeFileNumber(entry.objectIndex, entry.userIndex);
+    assignFileNumber(entry);
+    setBlockBits(entry);
     entry.userName = user.userName;
 
     // Unlike an indexed file, allocated and logical extent are the same here, and both
@@ -2254,6 +2279,108 @@ export class NdfsFileSystem {
    * Write only the ObjectFile data page holding `objectIndex`.
    * Rebuilt zero-filled, which clears any slot freed by a delete.
    */
+  /**
+   * Choose where a new object block goes. 'sintran' (the default): block b of user u at object-file pages
+   * b*2048 + u*8 .. +7, as SINTRAN K and L do (lane 2 OBG7, OBG13, OBGK1; carve ROBJE 055607B-055611B).
+   * 'k_record': the older rule of this library (first free higher index group, skipping other users' home groups).
+   * NOT what SINTRAN K or L does (measured OBGK1, nd-lang 8b9885d22); SINTRAN does not see a block-1 file placed
+   * that way (OBGK2).
+   */
+  setObjectBlockPlacement(placement: 'sintran' | 'k_record'): void {
+    if (placement !== 'sintran' && placement !== 'k_record') throw new Error(`unknown placement ${placement}`);
+    this.blockPlacement = placement;
+  }
+
+  /**
+   * Move every entry the old placement put where SINTRAN does not look (block n at pages n*512 + user*8) to where
+   * SINTRAN looks (block n at pages n*2048 + user*8): the same file number when free, else the lowest free entry of
+   * the block. Only the 64-byte entry moves; pointer, pages and data stay. The new object page is made and charged
+   * to the owner as SINTRAN's create does; the old one is given back when left empty. A file with versions is not
+   * moved. Same as fsck repair R8 of ndfs-c (docs/FSCK-FIX-PLAN.md).
+   * @returns The entries moved.
+   */
+  moveFilesSintranCannotSee(): ObjectEntry[] {
+    this.ensureWritable();
+    const moved: ObjectEntry[] = [];
+    const todo = this.objectFile.getObjects().filter((e) => e.sintranCannotSee);
+    for (const obj of todo) {
+      const old = obj.objectIndex;
+      if (obj.nextVersion !== (old & 0xffff) || obj.prevVersion !== (old & 0xffff)) continue;
+      const u = obj.userIndex;
+      const block = Math.floor(obj.fileNumber / FILES_PER_OBJECT_BLOCK);
+      const want = obj.fileNumber % FILES_PER_OBJECT_BLOCK;
+      const base = (block * 2048 + u * PAGES_PER_OBJECT_BLOCK) * ENTRIES_PER_PAGE;
+      let target = -1;
+      for (let k = 0; k < FILES_PER_OBJECT_BLOCK; k++) {
+        const cand = base + ((want + k) % FILES_PER_OBJECT_BLOCK);
+        if (this.objectFile.getObject(cand) === null) {
+          target = cand;
+          break;
+        }
+      }
+      if (target < 0) {
+        const user = this.userFile.getUser(u);
+        throw new ObjectBlockLimitError(user ? user.userName : String(u), 0, 0, false);
+      }
+      this.ensureObjectDirPage(target, u);
+      this.objectFile.removeObject(old);
+      obj.objectIndex = target;
+      obj.diskObjectIndex = target & 0xffff;
+      obj.nextVersion = target & 0xffff;
+      obj.prevVersion = target & 0xffff;
+      assignFileNumber(obj);
+      setBlockBits(obj);
+      this.objectFile.addObject(obj);
+      this.writeObjectPage(target);
+      if (!this.releaseObjectDirPageIfEmpty(old, u)) this.writeObjectPage(old);
+      this.writeUserPage(u);
+      moved.push(obj);
+    }
+    if (moved.length > 0) {
+      this.writeBitFile();
+      this.persistMasterBlock();
+    }
+    return moved;
+  }
+
+  /**
+   * Give back the object-file page holding `objectIndex` when no entry is left on it: SINTRAN frees it in the bit
+   * file and no longer charges it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). The index slot is
+   * cleared. @returns true when the page was given back.
+   */
+  private releaseObjectDirPageIfEmpty(objectIndex: number, owner: number): boolean {
+    const pageIdx = Math.floor(objectIndex / ENTRIES_PER_PAGE);
+    for (const e of this.objectFile.getObjects()) {
+      if (Math.floor(e.objectIndex / ENTRIES_PER_PAGE) === pageIdx) return false;
+    }
+    const mb = this.masterBlock;
+    if (!mb.objectFilePointer || !mb.objectFilePointer.isValid()) return false;
+    let indexBlock: number;
+    let off: number;
+    if (mb.objectFilePointer.type === PointerType.Indexed) {
+      if (pageIdx >= MAX_OBJECT_FILE_POINTERS) return false;
+      indexBlock = mb.objectFilePointer.blockId;
+      off = pageIdx * 4;
+    } else if (mb.objectFilePointer.type === PointerType.SubIndexed) {
+      const subPage = this.readPage(mb.objectFilePointer.blockId);
+      const subPtr = BlockPointer.fromBytes(subPage, Math.floor(pageIdx / MAX_OBJECT_FILE_POINTERS) * 4);
+      if (!subPtr.isValid()) return false;
+      indexBlock = subPtr.blockId;
+      off = (pageIdx % MAX_OBJECT_FILE_POINTERS) * 4;
+    } else {
+      return false;
+    }
+    const indexPage = this.readPage(indexBlock).slice();
+    const ptr = BlockPointer.fromBytes(indexPage, off);
+    if (!ptr.isValid()) return false;
+    this.bitFile.markBlockFree(ptr.blockId);
+    indexPage.fill(0, off, off + 4);
+    this.writePage(indexBlock, indexPage);
+    const user = this.userFile.getUser(owner);
+    if (user && user.pagesUsed > 0) user.pagesUsed--;
+    return true;
+  }
+
   private writeObjectPage(objectIndex: number): void {
     const pageIndex = Math.floor(objectIndex / ENTRIES_PER_PAGE);
     const dataBlock = this.objectPageBlock(pageIndex);

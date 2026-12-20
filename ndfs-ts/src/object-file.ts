@@ -21,7 +21,7 @@ import {
   USERS_PER_INDEX_BLOCK,
 } from './constants.js';
 import { BlockPointer } from './block-pointer.js';
-import { ObjectEntry, computeFileNumber } from './object-entry.js';
+import { ObjectEntry, assignFileNumber } from './object-entry.js';
 import { PointerType } from './types.js';
 
 export class ObjectFile {
@@ -150,12 +150,12 @@ export class ObjectFile {
    * looked correct for years.
    */
   static physicalSlot(userIndex: number, block: number, slotInBlock: number): number {
-    // Compatibility: assumes the block-th block lives in group home+block, which is where
-    // an UNOBSTRUCTED overflow block lands. Prefer physicalSlotInGroup when the group is
-    // known, because SINTRAN skips groups whose slot is already spoken for.
+    // Block b of user u is index group 4*b + u/64, so its pages are b*2048 + u*8 .. +7, as SINTRAN K and L place it
+    // (lane 2 OBG7/OBG13/OBGK1; carve ROBJE 055607B-055611B). Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack): BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19.
+    // Until 2026-12-20 this used group home+block (pages b*512 + u*8), which SINTRAN K does not see (OBGK2).
     return ObjectFile.physicalSlotInGroup(
       userIndex,
-      Math.floor(userIndex / USERS_PER_INDEX_BLOCK) + block,
+      4 * block + Math.floor(userIndex / USERS_PER_INDEX_BLOCK),
       slotInBlock,
     );
   }
@@ -220,10 +220,35 @@ export class ObjectFile {
     maxObjectBlocks = 1,
     allocatedObjectBlocks = 1,
     groupAvailable?: (group: number) => boolean,
+    placement: 'sintran' | 'k_record' = 'sintran',
   ): number {
     const maxBlocks = Math.max(1, Math.min(MAX_OBJECT_BLOCKS, maxObjectBlocks));
     const allocated = Math.max(1, Math.min(maxBlocks, allocatedObjectBlocks));
     const home = Math.floor(userIndex / USERS_PER_INDEX_BLOCK);
+
+    if (placement === 'sintran') {
+      // SINTRAN's rule (the default): block b is group 4b + home, at the user's slot, so its pages are
+      // b*2048 + u*8 .. +7 (lane 2 OBG7/OBGK1; carve TAOBL, ROBJE 055607B-055611B). A new file takes the lowest
+      // free number, block 0 first (lane 2 OBG11, COBJE 061502B).
+      const groupsPerBlock = 4; // 256 users x 8 pages / 512 pages per index group
+      const used = new Set(this.groupsUsedBy(userIndex));
+      for (let b = 0; b < maxBlocks; b++) {
+        const group = b * groupsPerBlock + home;
+        if (b >= allocated && b > 0 && !used.has(group)) {
+          const first = ObjectFile.physicalSlotInGroup(userIndex, group, 0);
+          return this.entries.has(first) ? -1 : first;
+        }
+        for (let slot = 0; slot < FILES_PER_OBJECT_BLOCK; slot++) {
+          const physical = ObjectFile.physicalSlotInGroup(userIndex, group, slot);
+          if (!this.entries.has(physical)) return physical;
+        }
+      }
+      return -1;
+    }
+
+    // placement === 'k_record': the OLDER rule below (first free higher group, skipping other users' home groups).
+    // NOT what SINTRAN K or L does (lane 2 OBGK1, nd-lang 8b9885d22); kept as an option nothing uses by default
+    // (Ronny, 2026-12-19).
 
     // Groups already occupied, plus HOME - block 0 must be searched even when the user has
     // no entries yet. Holes are normal: SINTRAN never compacts.
@@ -260,11 +285,16 @@ export class ObjectFile {
   }
 
   /**
-   * Assign each entry the number SINTRAN reports - the 307 in "FILE 307".
+   * Assign each entry the number SINTRAN reports - the 512 in "FILE 512".
    *
-   * The number is `logicalBlock * 256 + slotInBlock`, where **logicalBlock is the ORDINAL
-   * RANK of the entry's index-block group among the groups that user occupies**, ascending
-   * - NOT the physical group number.
+   * The number is `block * 256 + entry`, with the block from the position: block b of user u is pages
+   * b*2048 + u*8 .. +7. Measured, lane 2 S3FN1-S3FN2 (nd-lang 0eaab2174): with block 1 emptied by deletes, F512 in
+   * block 2 stays FILE 512. Entries the old ndfs placement wrote get their old-rule number and `sintranCannotSee`.
+   *
+   * HISTORY - until 2026-12-20 this used the RANK of the entry's index group among the user's groups, from the
+   * 2026-08-02 account below. The rank gives 256 in the measured case above, so it is not SINTRAN's rule. SINTRAN
+   * finds a block with a fixed formula and moves none (carve: ROBJE, FINDX, COBJE); which program wrote the group-2
+   * and group-3 states below is NOT VALIDATED.
    *
    * That only shows up once an overflow block has been relocated, and SINTRAN relocates
    * them freely. Measured live 2026-08-02: user 8 with 300 files held block 0 in group 0
@@ -277,38 +307,7 @@ export class ObjectFile {
    * that pack's overflow block, so rank equalled group number.
    */
   private assignFileNumbers(): void {
-    const byUser = new Map<number, ObjectEntry[]>();
-    this.entries.forEach((e) => {
-      const list = byUser.get(e.userIndex);
-      if (list) list.push(e);
-      else byUser.set(e.userIndex, [e]);
-    });
-
-    byUser.forEach((entries, userIndex) => {
-      const groups = Array.from(
-        new Set(
-          entries.map((e) =>
-            Math.floor(e.objectIndex / ENTRIES_PER_PAGE / PAGES_PER_INDEX_BLOCK),
-          ),
-        ),
-      ).sort((a, b) => a - b);
-      const rank = new Map<number, number>();
-      groups.forEach((g, i) => rank.set(g, i));
-
-      for (const e of entries) {
-        const page = Math.floor(e.objectIndex / ENTRIES_PER_PAGE);
-        const group = Math.floor(page / PAGES_PER_INDEX_BLOCK);
-        // The slot WITHIN a group is (user % 64): 64 users fill one 512-page group.
-        const slotBase = (userIndex % USERS_PER_INDEX_BLOCK) * PAGES_PER_OBJECT_BLOCK;
-        const offsetPages = (page % PAGES_PER_INDEX_BLOCK) - slotBase;
-        if (offsetPages < 0 || offsetPages >= PAGES_PER_OBJECT_BLOCK) {
-          e.fileNumber = -1;
-          continue;
-        }
-        const slot = offsetPages * ENTRIES_PER_PAGE + (e.objectIndex % ENTRIES_PER_PAGE);
-        e.fileNumber = (rank.get(group) ?? 0) * FILES_PER_OBJECT_BLOCK + slot;
-      }
-    });
+    this.entries.forEach((e) => assignFileNumber(e));
   }
 
   /** Get total pages used by all objects. */
@@ -413,7 +412,7 @@ export class ObjectFile {
           // entry reports file number 0.
           // Provisional; assignFileNumbers() recomputes it by group RANK once the
           // whole object file is loaded, which is the only correct basis.
-          entry.fileNumber = computeFileNumber(entry.objectIndex, entry.userIndex);
+          assignFileNumber(entry);
           this.entries.set(entry.objectIndex, entry);
           if (entry.objectIndex >= this.nextIndex) {
             this.nextIndex = entry.objectIndex + 1;

@@ -112,6 +112,12 @@ export class ObjectEntry {
   fileTypeFlags: number = 0;
   deviceNumber: number = 0;
   diskObjectIndex: number = 0;
+  /**
+   * True when the entry sits where SINTRAN does not look for this user's files: written by the old ndfs placement
+   * (nd-lang OBGK2: SINTRAN K does not list such a file). Still listed and read;
+   * NdfsFileSystem.moveFilesSintranCannotSee moves it to the place SINTRAN uses.
+   */
+  sintranCannotSee: boolean = false;
   currentOpenCount: number = 0;
   totalOpenCount: number = 0;
   dateCreated: number = 0;
@@ -128,7 +134,10 @@ export class ObjectEntry {
 
   /** File type as text string. */
   get fileTypeAsText(): string {
-    switch (this.fileType) {
+    // Bits 7-4 of byte 32 hold the entry's object block (word 16B := block << 12, measured lane 2 OBG7), so only
+    // the low bits are the type code.
+    const code = this.fileType & 0x0f;
+    switch (code) {
       case 0:
         return 'DATA';
       case 1:
@@ -138,7 +147,7 @@ export class ObjectEntry {
       case 3:
         return 'TEXT';
       default:
-        return `TYPE${this.fileType}`;
+        return `TYPE${code}`;
     }
   }
 
@@ -298,14 +307,16 @@ export class ObjectEntry {
 export function computeFileNumber(objectIndex: number, userIndex: number): number {
   const entriesPerPage = 32;
   const pagesPerObjectBlock = 8;
-  const pagesPerIndexBlock = 512;
+  const pagesPerBlockRow = 2048; // 256 users x 8 pages
   const filesPerObjectBlock = pagesPerObjectBlock * entriesPerPage;
 
   const page = Math.floor(objectIndex / entriesPerPage);
   const slotInPage = objectIndex % entriesPerPage;
 
-  const block = Math.floor(page / pagesPerIndexBlock);
-  const pageWithinBlockRow = page % pagesPerIndexBlock;
+  // Measured (nd-lang lane 2 OBGK1/OBG13, S3FN1-S3FN2): block b of user u is pages b*2048 + u*8 .. +7, and the
+  // number is block*256 + entry with the block from the position.
+  const block = Math.floor(page / pagesPerBlockRow);
+  const pageWithinBlockRow = page % pagesPerBlockRow;
   const firstPageOfUser = userIndex * pagesPerObjectBlock;
 
   const offsetPages = pageWithinBlockRow - firstPageOfUser;
@@ -315,4 +326,45 @@ export function computeFileNumber(objectIndex: number, userIndex: number): numbe
 
   const slot = offsetPages * entriesPerPage + slotInPage;
   return block * filesPerObjectBlock + slot;
+}
+
+/**
+ * The file number under the OLD ndfs placement (block n at pages n*512 + user*8).
+ *
+ * NOT what SINTRAN K or L does (measured OBGK1, nd-lang 8b9885d22): SINTRAN does not see a block-1 file placed this
+ * way (OBGK2). Used only to read discs the old placement wrote, and by the `k_record` placement option.
+ * @returns The number, or -1 outside the user's blocks.
+ */
+export function computeFileNumberKRecord(objectIndex: number, userIndex: number): number {
+  const page = Math.floor(objectIndex / 32);
+  const offsetPages = (page % 512) - userIndex * 8;
+  if (offsetPages < 0 || offsetPages >= 8) return -1;
+  return Math.floor(page / 512) * 256 + offsetPages * 32 + (objectIndex % 32);
+}
+
+/**
+ * Set the entry's file number and its "SINTRAN cannot see this" mark.
+ *
+ * The measured rule comes first. An entry that lies in none of the user's blocks under it but in one under the OLD
+ * rule (pages n*512 + user*8) was written by the old placement: SINTRAN K does not list it (OBGK2), so it is marked
+ * and keeps its old-rule number so it can still be listed and read.
+ */
+export function assignFileNumber(entry: ObjectEntry): void {
+  let fn = computeFileNumber(entry.objectIndex, entry.userIndex);
+  entry.sintranCannotSee = false;
+  if (fn < 0) {
+    fn = computeFileNumberKRecord(entry.objectIndex, entry.userIndex);
+    entry.sintranCannotSee = fn >= 0;
+  }
+  entry.fileNumber = fn;
+}
+
+/**
+ * Put the entry's block in bits 7-4 of byte 32 (word 16B bits 15-12), as SINTRAN's create does. Measured, lane 2
+ * OBG7: F161 (file 255) word 16B = 0, F162 (file 256) = 010000B. The low bits (fileType) are kept. Call after
+ * assignFileNumber.
+ */
+export function setBlockBits(entry: ObjectEntry): void {
+  const block = Math.floor(Math.max(entry.fileNumber, 0) / 256);
+  entry.fileType = (entry.fileType & 0x0f) | ((block & 0x0f) << 4);
 }

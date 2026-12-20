@@ -14,7 +14,7 @@ import { NdfsFileSystem } from '../src/ndfs-filesystem.js';
 import { ObjectFile } from '../src/object-file.js';
 import { UserEntry } from '../src/user-entry.js';
 import { ObjectBlockLimitError } from '../src/errors.js';
-import { computeFileNumber } from '../src/object-entry.js';
+import { computeFileNumber, computeFileNumberKRecord } from '../src/object-entry.js';
 import { ImageTemplate } from '../src/types.js';
 import {
   FILES_PER_OBJECT_BLOCK,
@@ -63,25 +63,30 @@ describe('ObjectBlocks - byte 47', () => {
 });
 
 describe('ObjectBlocks - placement', () => {
-  it('puts block n for user U at pages n*512 + U*8', () => {
-    // Measured on the live pack: user 8's second block is at pages 576-583.
+  it('puts block n for user U at pages n*2048 + U*8', () => {
+    // CORRECTED 2026-12-20: Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack): BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19.
+    // The earlier record of pages 576-583 is not what the pack holds.
     const physical = ObjectFile.physicalSlot(8, 1, 0);
     const page = Math.floor(physical / 32);
-    expect(page).toBe(1 * PAGES_PER_INDEX_BLOCK + 8 * PAGES_PER_OBJECT_BLOCK);
-    expect(page).toBe(576);
+    expect(page).toBe(4 * PAGES_PER_INDEX_BLOCK + 8 * PAGES_PER_OBJECT_BLOCK);
+    expect(page).toBe(2112);
   });
 
   it('reproduces the F0500 = FILE 307 vector', () => {
-    // F0500 is owned by user 8 and sits at physical position 18483; SINTRAN
-    // reports it as FILE 307. The old model gave 51, owned by user 72.
-    expect(computeFileNumber(18483, 8)).toBe(307);
+    // CORRECTED 2026-12-20: F0500 is at 67635, not 18483 (read off the pack, see above). 18483 (page 577) is where
+    // the OLD ndfs placement would put it; SINTRAN K does not see a file there (nd-lang OBGK2).
+    expect(computeFileNumber(67635, 8)).toBe(307);
+    expect(computeFileNumber(18483, 8)).toBe(-1);
+    expect(computeFileNumberKRecord(18483, 8)).toBe(307);
   });
 
-  it('collides a second block with a high users first block', () => {
-    // User U's block n occupies exactly user (n*64 + U)'s FIRST block.
-    expect(ObjectFile.physicalSlot(8, 1, 0)).toBe(
+  it('puts a second block above every user first block', () => {
+    // CORRECTED 2026-12-20: this said user U's block n is user (n*64 + U)'s first block. Block n is group 4n + U/64
+    // (read off the pack, see above): the 256 users' first blocks fill groups 0-3 and later blocks lie above them.
+    expect(ObjectFile.physicalSlot(8, 1, 0)).not.toBe(
       ObjectFile.physicalSlot(1 * USERS_PER_INDEX_BLOCK + 8, 0, 0),
     );
+    expect(Math.floor(ObjectFile.physicalSlot(255, 0, 255) / 32)).toBeLessThan(2048);
   });
 });
 

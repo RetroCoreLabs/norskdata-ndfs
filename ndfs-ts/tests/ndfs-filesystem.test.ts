@@ -204,7 +204,8 @@ describe('NdfsFileSystem', () => {
 
       ndfs.deleteFile('SYSTEM/TODELETE:DATA');
       const freeAfterDelete = ndfs.getFreePages();
-      expect(freeAfterDelete).toBe(freeBefore);
+      // The file was the user's only one, so its object page is now empty and SINTRAN gives it back and stops charging it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+      expect(freeAfterDelete).toBe(freeBefore + 1);
     });
 
     it('throws on non-existent file', () => {

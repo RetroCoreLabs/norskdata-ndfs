@@ -174,9 +174,10 @@ describe('file system placement', () => {
     fs.writeFile('ALPHA/A1:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x22));
     expect(usedOf(fs, 'ALPHA')).toBe(1 + 1 + 1);                // data + index + object page
     fs.deleteFile('ALPHA/A1:DATA');
-    expect(usedOf(fs, 'ALPHA')).toBe(1);                        // the object page stays charged
+    // The file was the user's only one, so its object page is now empty and SINTRAN gives it back and stops charging it (WOBJE 056215B-056250B; lane 2 OBG7 -> OBG9, nd-lang row 29). Same as ndfs-c 983534e9.
+    expect(usedOf(fs, 'ALPHA')).toBe(0);
     fs.deleteFile('SYSTEM/Q1:DATA');
-    expect(usedOf(fs, 'SYSTEM')).toBe(1);
+    expect(usedOf(fs, 'SYSTEM')).toBe(0);
   });
 
   it('a 600 page file costs a top block and two sub-index blocks', () => {
