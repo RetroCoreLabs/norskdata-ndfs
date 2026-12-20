@@ -151,7 +151,9 @@ export class ObjectFile {
    */
   static physicalSlot(userIndex: number, block: number, slotInBlock: number): number {
     // Block b of user u is index group 4*b + u/64, so its pages are b*2048 + u*8 .. +7, as SINTRAN K and L place it
-    // (lane 2 OBG7/OBG13/OBGK1; carve ROBJE 055607B-055611B). Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack): BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19.
+    // (lane 2 OBG7/OBG13/OBGK1; carve ROBJE 055607B-055611B). Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K
+    // pack): BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page
+    // 2113, slot 19.
     // Until 2026-12-20 this used group home+block (pages b*512 + u*8), which SINTRAN K does not see (OBGK2).
     return ObjectFile.physicalSlotInGroup(
       userIndex,

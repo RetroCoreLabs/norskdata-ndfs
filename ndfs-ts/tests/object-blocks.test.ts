@@ -64,7 +64,8 @@ describe('ObjectBlocks - byte 47', () => {
 
 describe('ObjectBlocks - placement', () => {
   it('puts block n for user U at pages n*2048 + U*8', () => {
-    // CORRECTED 2026-12-20: Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack): BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19.
+    // CORRECTED 2026-12-20: Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack): BIGMAN (user 8) has entries on
+    // pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19.
     // The earlier record of pages 576-583 is not what the pack holds.
     const physical = ObjectFile.physicalSlot(8, 1, 0);
     const page = Math.floor(physical / 32);

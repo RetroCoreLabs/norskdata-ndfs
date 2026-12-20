@@ -134,15 +134,20 @@ static void set_file_number(ndfs_object_entry_t *oe)
 }
 
 /*
- * Put the entry's object block in bits 15-12 of word 16B (byte 32, high four bits), as SINTRAN's create does
+ * Put the entry's object block in bits 15-12 of word 16B (bytes 28-29, file_type_flags), as SINTRAN's create does
  * (word 16B := block << 12, s3fs-vs-ndfs-c-2026-12-19.md row 23). Measured, lane 2 OBG7: F161 (file 255) word
- * 16B = 0, F162 (file 256, first of block 1) = 010000B. The low bits of byte 32 (file_type) are kept.
+ * 16B = 0, F162 (file 256, first of block 1) = 010000B.
  * Call after set_file_number.
  */
 static void set_block_bits(ndfs_object_entry_t *oe)
 {
+    /* Word 16B is octal: word 14 = bytes 28-29 (file_type_flags). Read raw 2026-12-20: on the OBGK1 disc SINTRAN K
+     * made KF003 (file 254) with word 16B = 0 and KF004 (file 256, first of block 1) with 010000B; on BIGDISK0-K-100
+     * BIGMAN F0250 = 000020B and F0500 (FILE 307) = 010020B. Bytes 32-33 are 0 in all four. Lane 2 OBG7 (L) gives the
+     * same 010000B for F162.
+     * The low twelve bits keep the file's own flags (indexed, contiguous, ...). */
     uint32_t block = oe->file_number / NDFS_FILES_PER_OBJECT_BLOCK;
-    oe->file_type = (uint8_t)((oe->file_type & 0x0Fu) | ((block & 0x0Fu) << 4));
+    oe->file_type_flags = (uint16_t)((oe->file_type_flags & 0x0FFFu) | ((block & 0x0Fu) << 12));
 }
 
 /* ── Forward declarations ────────────────────────────────────────── */
@@ -1836,7 +1841,8 @@ static ndfs_error_t create_new_file(struct ndfs_filesystem *fs,
                                 ? (uint16_t)(fs->users[user_slot].default_file_access & 0x7FFFu)
                                 : NDFS_ACCESS_DEFAULT;
     }
-    entry.file_type_flags = NDFS_FT_INDEXED;
+    /* Keep the block that set_block_bits put in bits 15-12. */
+    entry.file_type_flags = (uint16_t)((entry.file_type_flags & 0xF000u) | NDFS_FT_INDEXED);
     /* object_index already encodes [user|fileEntry] (it was chosen inside the
      * user's region). The object-index word and a single-version file's
      * self-referential next/prev version all equal it. */
@@ -1987,7 +1993,7 @@ static ndfs_error_t update_existing_file(struct ndfs_filesystem *fs,
     /* No separate SubIndexed file-type-flag bit exists (mirrors the TS port,
      * which also uses FT_INDEXED for any non-contiguous layout); access bits,
      * dates and versioning are intentionally preserved. */
-    existing->file_type_flags = NDFS_FT_INDEXED;
+    existing->file_type_flags = (uint16_t)((existing->file_type_flags & 0xF000u) | NDFS_FT_INDEXED); /* keep the block */
 
     /* Charge only real (non-sparse) pages of the NEW content. struct_pages
      * is still needed as an out-param of allocate_and_write_data() above,
@@ -2799,7 +2805,8 @@ static void register_contiguous_run(struct ndfs_filesystem *fs, ndfs_user_entry_
                             : NDFS_ACCESS_DEFAULT;
 
     /* Contiguous, not indexed -- the flag SINTRAN prints as "CONTINUOUS FILE". */
-    entry.file_type_flags = NDFS_FT_CONTIGUOUS;
+    /* Keep the block that set_block_bits put in bits 15-12. */
+    entry.file_type_flags = (uint16_t)((entry.file_type_flags & 0xF000u) | NDFS_FT_CONTIGUOUS);
     entry.disk_object_index = (uint16_t)obj_index;
     entry.next_version = (uint16_t)obj_index;
     entry.prev_version = (uint16_t)obj_index;
@@ -5656,7 +5663,7 @@ static ndfs_error_t file_page_for_write(struct ndfs_filesystem *fs, ndfs_object_
         (*made)++;
         obj->file_pointer.block_id = ib;
         obj->file_pointer.type = NDFS_PTR_INDEXED;
-        obj->file_type_flags = NDFS_FT_INDEXED;
+        obj->file_type_flags = (uint16_t)((obj->file_type_flags & 0xF000u) | NDFS_FT_INDEXED); /* keep the block */
     }
     if (obj->file_pointer.type == NDFS_PTR_INDEXED) {
         uint32_t db;

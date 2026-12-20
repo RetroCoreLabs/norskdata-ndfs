@@ -323,7 +323,13 @@ typedef enum {
     NDFS_PLACEMENT_K_RECORD = 1
 } ndfs_block_placement_t;
 
-/** Choose the placement rule for blocks made from now on. NDFS_ERR_INVALID_ARG for an unknown value. */
+/**
+ * Choose the placement rule for object blocks made from now on. Blocks already on the disc stay where they are.
+ *
+ * @param fs         The open file system.
+ * @param placement  NDFS_PLACEMENT_SINTRAN (the default) or NDFS_PLACEMENT_K_RECORD.
+ * @return NDFS_OK, or NDFS_ERR_NULL_PTR for a null fs, NDFS_ERR_INVALID_ARG for an unknown value.
+ */
 ndfs_error_t ndfs_set_object_block_placement(ndfs_filesystem_t *fs, ndfs_block_placement_t placement);
 
 /** Remove a user (fails with NDFS_ERR_HAS_FILES if user has files). */

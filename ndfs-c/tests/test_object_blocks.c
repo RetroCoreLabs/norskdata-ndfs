@@ -125,6 +125,10 @@ static int test_file_number_vector(void)
      * ndfs (K-record) rule, which SINTRAN K does not see (nd-lang OBGK2).
      * Under the measured rule it belongs to no block of user 8. */
     TEST_ASSERT(ndfs_oe_compute_file_number(18483, 8) < 0);
+    /* The real position, read 2026-12-20 off BIGDISK0-K-100.IMG: BIGMAN's F0500, which SINTRAN K lists as FILE 307,
+     * is entry 67635 = page 2113 (block 1 of user 8 at 2048 + 8*8), slot 19. The 18483 above was a wrong record. */
+    TEST_ASSERT_EQUAL(307, ndfs_oe_compute_file_number(67635, 8));
+    TEST_ASSERT_EQUAL(190, ndfs_oe_compute_file_number(2238, 8));
     return 0;
 }
 
@@ -517,18 +521,32 @@ static int test_k_record_placement_is_still_there_as_an_option(void)
 static int test_block_one_entry_carries_its_block_in_word_16(void)
 {
     /* Measured, lane 2 OBG7 (nd-lang docs/measurements/object-blocks-on-disc-2026-12-19.md): F161, file 255,
-     * has word 16B (bytes 32-33) = 0 and word 21B (bytes 34-35) = 377B; F162, file 256 and the first of block 1,
-     * has word 16B = 010000B (block 1 in bits 15-12) and word 21B = 0. SINTRAN's create sets word 16B := block << 12
-     * (s3fs-vs-ndfs-c-2026-12-19.md row 23). */
+     * has word 16B = 0 and word 21B (bytes 34-35) = 377B; F162, file 256 and the first of block 1, has word 16B =
+     * 010000B (block 1 in bits 15-12) and word 21B = 0. SINTRAN's create sets word 16B := block << 12
+     * (s3fs-vs-ndfs-c-2026-12-19.md row 23).
+     * CORRECTED 2026-12-20: Word 16B is octal: word 14 = bytes 28-29 (file_type_flags). Read raw 2026-12-20: on the
+     * OBGK1 disc SINTRAN K made KF003 (file 254) with word 16B = 0 and KF004 (file 256, first of block 1) with
+     * 010000B; on BIGDISK0-K-100 BIGMAN F0250 = 000020B and F0500 (FILE 307) = 010020B. Bytes 32-33 are 0 in all
+     * four. Lane 2 OBG7 (L) gives the same 010000B for F162.
+     * Until then this library wrote the block into byte 32 (word 20B). */
     ndfs_filesystem_t *fs = pack_with_block_one_in_use();
     ndfs_object_entry_t e;
     TEST_ASSERT_NOT_NULL(fs);
     TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0255:DATA", "SYSTEM", &e));
-    TEST_ASSERT_EQUAL(0, e.file_type >> 4);
+    TEST_ASSERT_EQUAL(0, e.file_type_flags >> 12);
+    TEST_ASSERT_EQUAL(NDFS_FT_INDEXED, e.file_type_flags & 0x0FFFu);
+    TEST_ASSERT_EQUAL(0, e.file_type);
     TEST_ASSERT_EQUAL(0xFF, e.disk_object_index & 0xFF);
     TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0256:DATA", "SYSTEM", &e));
-    TEST_ASSERT_EQUAL(1, e.file_type >> 4);
+    TEST_ASSERT_EQUAL(1, e.file_type_flags >> 12);
+    TEST_ASSERT_EQUAL(NDFS_FT_INDEXED, e.file_type_flags & 0x0FFFu);
+    TEST_ASSERT_EQUAL(0, e.file_type);
     TEST_ASSERT_EQUAL(0, e.disk_object_index & 0xFF);
+    /* Writing the file again keeps the block in word 16B. */
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/F0256:DATA", (const uint8_t *)"AGAIN", 5));
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F0256:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(1, e.file_type_flags >> 12);
+    TEST_ASSERT_EQUAL(NDFS_FT_INDEXED, e.file_type_flags & 0x0FFFu);
     ndfs_close(fs);
     return 0;
 }
@@ -619,7 +637,7 @@ static int test_fsck_moves_an_old_way_file_where_sintran_looks(void)
     TEST_ASSERT_EQUAL(2048u * 32u, e.object_index);
     TEST_ASSERT(!e.sintran_cannot_see);
     TEST_ASSERT_EQUAL(256, ndfs_oe_compute_file_number(e.object_index, 0));
-    TEST_ASSERT_EQUAL(1, e.file_type >> 4);
+    TEST_ASSERT_EQUAL(1, e.file_type_flags >> 12);
     TEST_ASSERT_OK(ndfs_read_file(fs2, "SYSTEM/F0256:DATA", &data, &size));
     TEST_ASSERT_EQUAL((int)sizeof(OLD_WAY_DATA), (int)size);
     TEST_ASSERT(memcmp(data, OLD_WAY_DATA, size) == 0);
@@ -730,7 +748,7 @@ static int test_block_fifteen_is_at_page_30720(void)
     TEST_ASSERT_EQUAL(30720, object_page_of(fs, "F3840:DATA", "SYSTEM"));
     TEST_ASSERT_OK(ndfs_get_object_entry(fs, "F3840:DATA", "SYSTEM", &e));
     TEST_ASSERT_EQUAL(3840, (int)e.file_number);
-    TEST_ASSERT_EQUAL(15, e.file_type >> 4);
+    TEST_ASSERT_EQUAL(15, e.file_type_flags >> 12);
     TEST_ASSERT(!e.sintran_cannot_see);
     ndfs_close(fs);
     return 0;

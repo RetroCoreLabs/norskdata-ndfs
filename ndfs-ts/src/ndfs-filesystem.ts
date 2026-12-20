@@ -1841,7 +1841,7 @@ export class NdfsFileSystem {
     // measured 2026-11-07). Deriving the flag from the pointer type would mark
     // an empty file contiguous with no run, and the next write would fail.
     // createContiguousFile is the only path that makes a contiguous file.
-    entry.fileTypeFlags = FT_INDEXED;
+    entry.fileTypeFlags = (entry.fileTypeFlags & 0xf000) | FT_INDEXED; // keep the block (setBlockBits)
     // objectIndex already encodes [user|fileEntry] (chosen in the user region).
     entry.diskObjectIndex = entry.objectIndex;
     entry.nextVersion = entry.objectIndex;
@@ -1965,7 +1965,7 @@ export class NdfsFileSystem {
     entry.accessBits = user.defaultFileAccess ? user.defaultFileAccess & 0x7fff : ACCESS_DEFAULT;
 
     // Contiguous, not indexed -- the flag SINTRAN prints as "CONTINUOUS FILE".
-    entry.fileTypeFlags = FT_CONTIGUOUS;
+    entry.fileTypeFlags = (entry.fileTypeFlags & 0xf000) | FT_CONTIGUOUS; // keep the block (setBlockBits)
     entry.diskObjectIndex = entry.objectIndex;
     entry.nextVersion = entry.objectIndex;
     entry.prevVersion = entry.objectIndex;

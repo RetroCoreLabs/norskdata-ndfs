@@ -102,7 +102,9 @@ def test_file_number_matches_the_live_machine():
 
     F0500 is the important one: it is in the user's SECOND object block.
 
-    CORRECTED 2026-12-20: F0500 is at 67635, not 18483. Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. 18483 (page 577) is
+    CORRECTED 2026-12-20: F0500 is at 67635, not 18483. Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with
+    this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page
+    2113, slot 19. 18483 (page 577) is
     where the OLD ndfs placement would put it; SINTRAN K does not see a file there (nd-lang OBGK2), and the measured
     rule gives it no number, while the old rule still reads it as 307.
     """
@@ -143,7 +145,9 @@ def test_file_number_crosses_the_block_boundary_contiguously():
 def test_block_placement_stride_is_four_index_blocks():
     """Block n sits at n*2048 + user*8 - the placement read off the pack.
 
-    CORRECTED 2026-12-20: Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. The earlier record of pages 576-583 is not what
+    CORRECTED 2026-12-20: Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8)
+    has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. The earlier
+    record of pages 576-583 is not what
     the pack holds.
     """
     first_page_block0 = ObjectFile.physical_slot(8, 0, 0) // ENTRIES_PER_PAGE
@@ -247,7 +251,9 @@ def test_second_block_of_a_user_overlaps_no_user():
     """Block 1 of user 8 is not user 72's first block.
 
     CORRECTED 2026-12-20: this test said block n of user U is group n, the same place as user (n*64 + U)'s first
-    block. Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. So block n is group 4n + U/64: the 256 users' first blocks fill
+    block. Read 2026-12-20 off BIGDISK0-K-100.IMG (a SINTRAN K pack) with this library: BIGMAN (user 8) has entries on
+    pages 64-71 and 2112-2119, and F0500 (FILE 307) is entry 67635 = page 2113, slot 19. So block n is group 4n +
+    U/64: the 256 users' first blocks fill
     groups 0-3, and every later block lies above them.
     """
     users_per_group = PAGES_PER_INDEX_BLOCK // PAGES_PER_OBJECT_BLOCK

@@ -1995,7 +1995,7 @@ class NdfsFileSystem:
         else:
             entry.access_bits = (user.default_file_access & 0x7FFF) \
                 if user.default_file_access else ACCESS_DEFAULT
-        entry.file_type_flags = FT_INDEXED
+        entry.file_type_flags = (entry.file_type_flags & 0xF000) | FT_INDEXED  # keep the block (set_block_bits)
         # object_index already encodes [user|fileEntry]; the object-index word
         # and the self-referential version chain all equal it.
         entry.disk_object_index = obj_index
@@ -2124,7 +2124,7 @@ class NdfsFileSystem:
                              if user.default_file_access else ACCESS_DEFAULT)
 
         # Contiguous, not indexed -- this is the flag SINTRAN prints as "CONTINUOUS FILE".
-        entry.file_type_flags = FT_CONTIGUOUS
+        entry.file_type_flags = (entry.file_type_flags & 0xF000) | FT_CONTIGUOUS  # keep the block (set_block_bits)
         entry.disk_object_index = obj_index
         entry.next_version = obj_index
         entry.prev_version = obj_index

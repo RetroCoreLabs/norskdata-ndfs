@@ -134,9 +134,7 @@ export class ObjectEntry {
 
   /** File type as text string. */
   get fileTypeAsText(): string {
-    // Bits 7-4 of byte 32 hold the entry's object block (word 16B := block << 12, measured lane 2 OBG7), so only
-    // the low bits are the type code.
-    const code = this.fileType & 0x0f;
+    const code = this.fileType;
     switch (code) {
       case 0:
         return 'DATA';
@@ -360,11 +358,14 @@ export function assignFileNumber(entry: ObjectEntry): void {
 }
 
 /**
- * Put the entry's block in bits 7-4 of byte 32 (word 16B bits 15-12), as SINTRAN's create does. Measured, lane 2
- * OBG7: F161 (file 255) word 16B = 0, F162 (file 256) = 010000B. The low bits (fileType) are kept. Call after
- * assignFileNumber.
+ * Put the entry's block in bits 15-12 of word 16B (fileTypeFlags), as SINTRAN's create does.
+ * Word 16B is octal: word 14 = bytes 28-29 (file_type_flags). Read raw 2026-12-20: on the OBGK1 disc SINTRAN K made
+ * KF003 (file 254) with word 16B = 0 and KF004 (file 256, first of block 1) with 010000B; on BIGDISK0-K-100 BIGMAN
+ * F0250 = 000020B and F0500 (FILE 307) = 010020B. Bytes 32-33 are 0 in all four. Lane 2 OBG7 (L) gives the same
+ * 010000B for F162.
+ * The low twelve bits keep the file's own flags. Call after assignFileNumber.
  */
 export function setBlockBits(entry: ObjectEntry): void {
   const block = Math.floor(Math.max(entry.fileNumber, 0) / 256);
-  entry.fileType = (entry.fileType & 0x0f) | ((block & 0x0f) << 4);
+  entry.fileTypeFlags = (entry.fileTypeFlags & 0x0fff) | ((block & 0x0f) << 12);
 }

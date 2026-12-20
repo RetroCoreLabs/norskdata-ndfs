@@ -186,6 +186,8 @@ int32_t ndfs_oe_compute_file_number(uint32_t object_index, uint32_t user_index);
  * (OBGK2). Used only to read discs the old placement wrote, and by the
  * NDFS_PLACEMENT_K_RECORD option.
  *
+ * @param object_index  Position of the entry in the object file (page * 32 + slot).
+ * @param user_index    The entry's owner (0-255).
  * @return The per-user file number under the old rule, or -1.
  */
 int32_t ndfs_oe_compute_file_number_k_record(uint32_t object_index, uint32_t user_index);

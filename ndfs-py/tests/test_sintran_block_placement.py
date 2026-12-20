@@ -19,7 +19,7 @@ from __future__ import annotations
 from ndfs.block_pointer import BlockPointer
 from ndfs.constants import ENTRIES_PER_PAGE, FILES_PER_OBJECT_BLOCK
 from ndfs.filesystem import NdfsFileSystem
-from ndfs.object_entry import compute_file_number, compute_file_number_k_record
+from ndfs.object_entry import FT_INDEXED, compute_file_number, compute_file_number_k_record
 from ndfs.types import ImageCreationOptions, ImageTemplate, PointerType
 
 OLD_WAY_DATA = b"PLACED THE OLD WAY\x00"
@@ -133,7 +133,7 @@ def test_block_fifteen_is_at_page_30720():
     e = _entry(fs, "F3840:DATA")
     assert e.object_index // ENTRIES_PER_PAGE == 30720
     assert e.file_number == 3840
-    assert e.file_type >> 4 == 15
+    assert e.file_type_flags >> 12 == 15 and e.file_type == 0
     assert not e.sintran_cannot_see
 
 
@@ -149,10 +149,16 @@ def test_k_record_placement_is_still_there_as_an_option():
 def test_block_one_entry_carries_its_block_in_word_16():
     fs = _block_one_pack()
     e255, e256 = _entry(fs, "F0255:DATA"), _entry(fs, "F0256:DATA")
-    assert e255.file_type >> 4 == 0 and (e255.disk_object_index & 0xFF) == 0xFF
-    assert e256.file_type >> 4 == 1 and (e256.disk_object_index & 0xFF) == 0
-    # The block bits are not part of the type code (a block-1 DATA file read "TYPE16").
+    # Word 16B is octal: word 14 = bytes 28-29 (file_type_flags). Read raw 2026-12-20: on the OBGK1 disc SINTRAN K
+    # made KF003 (file 254) with word 16B = 0 and KF004 (file 256, first of block 1) with 010000B; on BIGDISK0-K-100
+    # BIGMAN F0250 = 000020B and F0500 (FILE 307) = 010020B. Bytes 32-33 are 0 in all four. Lane 2 OBG7 (L) gives the
+    # same 010000B for F162.
+    assert e255.file_type_flags >> 12 == 0 and (e255.disk_object_index & 0xFF) == 0xFF
+    assert e256.file_type_flags >> 12 == 1 and (e256.disk_object_index & 0xFF) == 0
+    assert e256.file_type_flags & 0x0FFF == FT_INDEXED and e256.file_type == 0
     assert e256.file_type_as_text == "DATA"
+    fs.write_file("SYSTEM/F0256:DATA", b"AGAIN")  # writing it again keeps the block
+    assert _entry(fs, "F0256:DATA").file_type_flags == (1 << 12) | FT_INDEXED
 
 
 # ---- object pages: charged, given back, linked as indexed, counted ----
@@ -226,7 +232,7 @@ def test_moving_an_old_way_file_puts_it_where_sintran_looks():
     assert e.object_index == 2048 * 32
     assert not e.sintran_cannot_see
     assert compute_file_number(e.object_index, 0) == 256
-    assert e.file_type >> 4 == 1
+    assert e.file_type_flags >> 12 == 1
     assert fs2.read_file("SYSTEM/F0256:DATA") == OLD_WAY_DATA
     assert fs2.move_files_sintran_cannot_see() == []
     assert _system(fs2).pages_used == _system(fs).pages_used

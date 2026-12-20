@@ -16,7 +16,7 @@
 import { describe, it, expect } from 'vitest';
 import { NdfsFileSystem } from '../src/ndfs-filesystem.js';
 import { BlockPointer } from '../src/block-pointer.js';
-import { computeFileNumber, computeFileNumberKRecord, ObjectEntry } from '../src/object-entry.js';
+import { computeFileNumber, computeFileNumberKRecord, ObjectEntry, FT_INDEXED } from '../src/object-entry.js';
 import { ImageTemplate, PointerType } from '../src/types.js';
 
 const FILES = 256;
@@ -125,7 +125,8 @@ describe('SINTRAN block placement - where blocks go', () => {
     const e = entry(fs, 'F3840:DATA')!;
     expect(Math.floor(e.objectIndex / 32)).toBe(30720);
     expect(e.fileNumber).toBe(3840);
-    expect(e.fileType >> 4).toBe(15);
+    expect(e.fileTypeFlags >> 12).toBe(15);
+    expect(e.fileType).toBe(0);
     expect(e.sintranCannotSee).toBe(false);
   }, 120000);
 
@@ -137,15 +138,23 @@ describe('SINTRAN block placement - where blocks go', () => {
     expect(pageOf(fs, 'F0256:DATA')).toBe(512);
   });
 
-  it('writes the block into word 16B, and the type name ignores it', () => {
+  it('writes the block into word 16B (bytes 28-29)', () => {
+    // Word 16B is octal: word 14 = bytes 28-29 (file_type_flags). Read raw 2026-12-20: on the OBGK1 disc SINTRAN K
+    // made KF003 (file 254) with word 16B = 0 and KF004 (file 256, first of block 1) with 010000B; on BIGDISK0-K-100
+    // BIGMAN F0250 = 000020B and F0500 (FILE 307) = 010020B. Bytes 32-33 are 0 in all four. Lane 2 OBG7 (L) gives the
+    // same 010000B for F162.
     const fs = blockOnePack();
     const e255 = entry(fs, 'F0255:DATA')!;
     const e256 = entry(fs, 'F0256:DATA')!;
-    expect(e255.fileType >> 4).toBe(0);
+    expect(e255.fileTypeFlags >> 12).toBe(0);
     expect(e255.diskObjectIndex & 0xff).toBe(0xff);
-    expect(e256.fileType >> 4).toBe(1);
+    expect(e256.fileTypeFlags >> 12).toBe(1);
+    expect(e256.fileTypeFlags & 0x0fff).toBe(FT_INDEXED);
+    expect(e256.fileType).toBe(0);
     expect(e256.diskObjectIndex & 0xff).toBe(0);
     expect(e256.fileTypeAsText).toBe('DATA');
+    fs.writeFile('SYSTEM/F0256:DATA', new Uint8Array([0x41, 0x47])); // writing it again keeps the block
+    expect(entry(fs, 'F0256:DATA')!.fileTypeFlags).toBe((1 << 12) | FT_INDEXED);
   });
 });
 
@@ -210,7 +219,7 @@ describe('SINTRAN block placement - files the old placement wrote', () => {
     expect(e.objectIndex).toBe(2048 * 32);
     expect(e.sintranCannotSee).toBe(false);
     expect(computeFileNumber(e.objectIndex, 0)).toBe(256);
-    expect(e.fileType >> 4).toBe(1);
+    expect(e.fileTypeFlags >> 12).toBe(1);
     expect(Array.from(fs2.readFile('SYSTEM/F0256:DATA'))).toEqual(Array.from(OLD_WAY_DATA));
     expect(fs2.moveFilesSintranCannotSee().length).toBe(0);
     expect(system(fs2).pagesUsed).toBe(system(fs).pagesUsed);
