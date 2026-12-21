@@ -438,7 +438,10 @@ class TestStoredUnreservedCount:
         assert _raw_unreserved_pages(fs) == 4985
 
     def test_new_user_file_page_on_empty_pool_stops_by_name(self):
-        fs = _with_unreserved(_make_fs(40000), 0)
+        # No user has an unused page left to take back (docs 7a), so the stop still fires.
+        fs = _make_fs(40000)
+        assert fs.update_user_quota(0, fs.get_user(0).pages_used)
+        fs = _with_unreserved(fs, 0)
         for i in range(1, 32):
             assert fs.add_user("WZ%02d" % i, 0)
         with pytest.raises(NotImplementedError, match="not read"):
@@ -531,3 +534,54 @@ class TestStoredUnreservedCount:
         assert fs.get_user(big).pages_reserved == big_before - w_res
         assert fs.get_user(small).pages_reserved == 10
         assert _raw_unreserved_pages(fs) == 0
+
+    def test_new_user_file_page_takes_back_from_system(self):
+        # Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a): a new user-file page on an empty pool takes one unused page back from SYSTEM.
+        fs = _with_unreserved(_make_fs(40000), 0)
+        for i in range(1, 32):
+            assert fs.add_user("WT%02d" % i, 0)
+        sys_before = fs.get_user(0).pages_reserved
+        assert fs.add_user("WT32", 0)
+        assert _index_of(fs, "WT32") == 32
+        assert fs.get_user(0).pages_reserved == sys_before - 1
+        assert _raw_unreserved_pages(fs) == 0
+
+    def test_object_file_turns_subindexed_takes_back_from_system(self):
+        # Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a): the object file turning sub-indexed on an empty pool takes its 2 pages
+        # back from SYSTEM. The same take-back covers a new inner index page (the same check, need = 1).
+        fs = _make_fs(40000)
+        for i in range(1, 65):
+            assert fs.add_user("WY%02d" % i, 0)
+        assert _index_of(fs, "WY64") == 64
+        assert fs.update_user_quota(64, 10)
+        fs = _with_unreserved(fs, 0)
+        sys_before = fs.get_user(0).pages_reserved
+        fs.write_file("WY64/SUB:DATA", b"z" * NDFS_PAGE_SIZE)
+        assert fs.get_user(0).pages_reserved == sys_before - 2
+        assert _raw_unreserved_pages(fs) == 0
+
+    def test_short_write_tie_takes_from_lower_user_number(self):
+        # Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a): on a tie in unused pages the lower user number gives first.
+        fs = _make_fs(40000)
+        assert fs.update_user_quota(0, fs.get_user(0).pages_used)
+        assert fs.add_user("TIEA", 50)
+        assert fs.add_user("TIEB", 50)
+        assert fs.add_user("TIEW", 0)
+        fs = _with_unreserved(fs, 0)
+        a, bb, w = _index_of(fs, "TIEA"), _index_of(fs, "TIEB"), _index_of(fs, "TIEW")
+        assert a < bb
+        fs.write_file("TIEW/FILE:DATA", b"t" * (3 * NDFS_PAGE_SIZE))
+        w_res = fs.get_user(w).pages_reserved
+        assert w_res > 0
+        assert fs.get_user(a).pages_reserved == 50 - w_res
+        assert fs.get_user(bb).pages_reserved == 50
+
+    def test_refused_add_user_changes_nothing(self):
+        # A refused add-user (54B: the quota is more than the pool) is checked before any page is
+        # taken back, so the disc is byte-identical afterwards.
+        fs = _with_unreserved(_make_fs(40000), 0)
+        for i in range(1, 32):
+            assert fs.add_user("WR%02d" % i, 0)
+        before = bytes(fs.to_buffer())
+        assert not fs.add_user("WR32", 1)
+        assert bytes(fs.to_buffer()) == before

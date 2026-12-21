@@ -353,7 +353,10 @@ describe('Stored unreserved count', () => {
   });
 
   it('a new user-file data page on an empty pool stops by name', () => {
-    const f = withUnreserved(createFS(40000), 0);
+    // No user has an unused page left to take back (docs 7a), so the stop still fires.
+    const g = createFS(40000);
+    expect(g.updateUserQuota(0, g.getUser(0)!.pagesUsed)).toBe(true);
+    const f = withUnreserved(g, 0);
     for (let i = 1; i <= 31; i++) expect(f.addUser('WZ' + pad2(i), 0)).toBe(true);
     expect(() => f.addUser('WZ32', 0)).toThrow(/not read/);
     expect(indexOf(f, 'WZ32')).toBe(-1);
@@ -423,6 +426,68 @@ describe('Stored unreserved count', () => {
     expect(readOnDiskUnreservedPages(f)).toBe(0);
     const again = new NdfsFileSystem(f.toBuffer(), true);
     expect(again.getUser(0)!.pagesReserved).toBe(sysBefore - res);
+  });
+
+  it('a new user-file page on an empty pool takes one page back from SYSTEM', () => {
+    // Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a).
+    const f = withUnreserved(createFS(40000), 0);
+    for (let i = 1; i <= 31; i++) expect(f.addUser('WT' + pad2(i), 0)).toBe(true);
+    const sysBefore = f.getUser(0)!.pagesReserved;
+    expect(f.addUser('WT32', 0)).toBe(true);
+    expect(indexOf(f, 'WT32')).toBe(32);
+    expect(f.getUser(0)!.pagesReserved).toBe(sysBefore - 1);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+  });
+
+  it('the object file turning sub-indexed on an empty pool takes its 2 pages back from SYSTEM', () => {
+    // Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a). The same take-back covers a new inner index page (the same check, need = 1).
+    const g = createFS(40000);
+    for (let i = 1; i <= 64; i++) expect(g.addUser('WY' + pad2(i), 0)).toBe(true);
+    expect(indexOf(g, 'WY64')).toBe(64);
+    expect(g.updateUserQuota(64, 10)).toBe(true);
+    const f = withUnreserved(g, 0);
+    const sysBefore = f.getUser(0)!.pagesReserved;
+    f.writeFile('WY64/SUB:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x7a));
+    expect(f.getUser(0)!.pagesReserved).toBe(sysBefore - 2);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+  });
+
+  it('on a tie in unused pages the lower user number gives first', () => {
+    // Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a).
+    const g = createFS(40000);
+    expect(g.updateUserQuota(0, g.getUser(0)!.pagesUsed)).toBe(true);
+    expect(g.addUser('TIEA', 50)).toBe(true);
+    expect(g.addUser('TIEB', 50)).toBe(true);
+    expect(g.addUser('TIEW', 0)).toBe(true);
+    const f = withUnreserved(g, 0);
+    const a = indexOf(f, 'TIEA');
+    const bb = indexOf(f, 'TIEB');
+    const w = indexOf(f, 'TIEW');
+    expect(a).toBeLessThan(bb);
+    f.writeFile('TIEW/FILE:DATA', new Uint8Array(3 * NDFS_PAGE_SIZE).fill(0x74));
+    const wRes = f.getUser(w)!.pagesReserved;
+    expect(wRes).toBeGreaterThan(0);
+    expect(f.getUser(a)!.pagesReserved).toBe(50 - wRes);
+    expect(f.getUser(bb)!.pagesReserved).toBe(50);
+  });
+
+  it('a refused add-user (54B) leaves the disc byte-identical', () => {
+    // The quota is checked before any page is taken back, so a refusal changes nothing.
+    const f = withUnreserved(createFS(40000), 0);
+    for (let i = 1; i <= 31; i++) expect(f.addUser('WR' + pad2(i), 0)).toBe(true);
+    const before = new Uint8Array(f.toBuffer());
+    expect(f.addUser('WR32', 1)).toBe(false);
+    const after = new Uint8Array(f.toBuffer());
+    expect(after.length).toBe(before.length);
+    // A plain loop: toEqual on an 80 MB array takes many minutes in vitest.
+    let firstDiff = -1;
+    for (let i = 0; i < before.length; i++) {
+      if (before[i] !== after[i]) {
+        firstDiff = i;
+        break;
+      }
+    }
+    expect(firstDiff).toBe(-1);
   });
 
   it('a short write takes back pages from the user with the most unused', () => {

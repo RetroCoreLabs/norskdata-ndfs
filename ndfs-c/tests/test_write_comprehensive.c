@@ -1870,11 +1870,14 @@ static int test_unreserved_new_user_file_page_takes_one(void)
  * library refuses by name (NDFS_ERR_OUT_OF_RANGE) and adds nothing. */
 static int test_unreserved_new_user_file_page_on_empty_pool_refused(void)
 {
-    ndfs_filesystem_t *fs =
-        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "WUSER0"), 0);
+    ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_SMD_75MB, "WUSER0");
     char name[17];
     int i;
 
+    TEST_ASSERT_NOT_NULL(fs);
+    /* No user has an unused page left to take back (docs 7a), so the stop still fires. */
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, system_pages(fs, 1)));
+    fs = reopen_with_unreserved(fs, 0);
     TEST_ASSERT_NOT_NULL(fs);
     for (i = 1; i <= 31; i++)
     {
@@ -2028,6 +2031,120 @@ static int test_short_write_takes_from_largest_unused_user(void)
     TEST_ASSERT_OK(ndfs_get_user(fs, small, &ue));
     TEST_ASSERT_EQUAL(10, ue.pages_reserved);
     TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a): a new user-file page on an empty pool takes one unused page back from SYSTEM. */
+static int test_new_user_file_page_takes_back_from_system(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "WUSERTB"), 0);
+    char name[17];
+    uint32_t sys_before;
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    for (i = 1; i <= 31; i++)
+    {
+        snprintf(name, sizeof(name), "WT%02d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 0));
+    }
+    sys_before = system_pages(fs, 0);
+    TEST_ASSERT_OK(ndfs_add_user(fs, "WT32", 0));
+    TEST_ASSERT_EQUAL(32, user_index_of(fs, "WT32"));
+    TEST_ASSERT_EQUAL(sys_before - 1, system_pages(fs, 0));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a): the object file turning sub-indexed on an empty pool takes its 2 pages back from
+ * SYSTEM. The same take-back covers a new inner index page (the same check, need = 1). */
+static int test_object_file_turns_subindexed_takes_back_from_system(void)
+{
+    ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_SMD_75MB, "WINDXTB");
+    uint8_t buf[NDFS_PAGE_SIZE];
+    char name[17];
+    uint32_t sys_before;
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x7a, sizeof(buf));
+    for (i = 1; i <= 64; i++)
+    {
+        snprintf(name, sizeof(name), "WY%02d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 0));
+    }
+    TEST_ASSERT_EQUAL(64, user_index_of(fs, "WY64"));
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 64, 10));
+    fs = reopen_with_unreserved(fs, 0);
+    TEST_ASSERT_NOT_NULL(fs);
+    sys_before = system_pages(fs, 0);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "WY64/SUB:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL(sys_before - 2, system_pages(fs, 0));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* Ronny's library convenience (2026-12-21), not SINTRAN (docs 7a): on a tie in unused pages the lower user number gives first. */
+static int test_short_write_tie_takes_from_lower_user_number(void)
+{
+    ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_SMD_75MB, "TIE");
+    uint8_t buf[NDFS_PAGE_SIZE * 3];
+    ndfs_user_entry_t ue;
+    uint32_t w_res;
+    uint8_t a, bb, w;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x74, sizeof(buf));
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, system_pages(fs, 1)));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "TIEA", 50));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "TIEB", 50));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "TIEW", 0));
+    fs = reopen_with_unreserved(fs, 0);
+    TEST_ASSERT_NOT_NULL(fs);
+    a = user_index_of(fs, "TIEA");
+    bb = user_index_of(fs, "TIEB");
+    w = user_index_of(fs, "TIEW");
+    TEST_ASSERT(a < bb);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "TIEW/FILE:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_OK(ndfs_get_user(fs, w, &ue));
+    w_res = ue.pages_reserved;
+    TEST_ASSERT(w_res > 0);
+    TEST_ASSERT_OK(ndfs_get_user(fs, a, &ue));
+    TEST_ASSERT_EQUAL(50 - w_res, ue.pages_reserved);
+    TEST_ASSERT_OK(ndfs_get_user(fs, bb, &ue));
+    TEST_ASSERT_EQUAL(50, ue.pages_reserved);
+    ndfs_close(fs);
+    return 0;
+}
+
+/* A refused add-user (54B: the quota is more than the pool) is checked before any page is taken back,
+ * so the disc is byte-identical afterwards. */
+static int test_refused_add_user_changes_nothing(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "REFUSE"), 0);
+    uint8_t *before = NULL, *after = NULL;
+    size_t nb = 0, na = 0;
+    char name[17];
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    for (i = 1; i <= 31; i++)
+    {
+        snprintf(name, sizeof(name), "WR%02d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 0));
+    }
+    TEST_ASSERT_OK(ndfs_to_buffer(fs, &before, &nb));
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_add_user(fs, "WR32", 1));
+    TEST_ASSERT_OK(ndfs_to_buffer(fs, &after, &na));
+    TEST_ASSERT_EQUAL(nb, na);
+    TEST_ASSERT(memcmp(before, after, nb) == 0);
+    free(before);
+    free(after);
     ndfs_close(fs);
     return 0;
 }
@@ -2532,6 +2649,10 @@ void run_write_comprehensive_tests(void)
     RUN_TEST(test_unreserved_object_file_turns_subindexed_takes_two);
     RUN_TEST(test_unreserved_quota_raise_is_a_give);
     RUN_TEST(test_fresh_floppy_copy_as_other_user_works);
+    RUN_TEST(test_new_user_file_page_takes_back_from_system);
+    RUN_TEST(test_object_file_turns_subindexed_takes_back_from_system);
+    RUN_TEST(test_short_write_tie_takes_from_lower_user_number);
+    RUN_TEST(test_refused_add_user_changes_nothing);
     RUN_TEST(test_short_write_takes_from_largest_unused_user);
     RUN_TEST(test_give_and_take_user_space_refusals);
     RUN_TEST(test_unreserved_pages_persist_does_not_touch_extended_info);

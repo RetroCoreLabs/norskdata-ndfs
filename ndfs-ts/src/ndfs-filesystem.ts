@@ -450,7 +450,14 @@ export class NdfsFileSystem {
     if (reservedPages > this.masterBlock.unreservedPages) return false;
     // WUSER on a user whose user-file data page does not exist yet takes 1 off field 23B; on an empty
     // pool what SINTRAN does is not read, so stop by name before anything changes.
-    if (this.userDirPageMissing(idx) && this.masterBlock.unreservedPages - reservedPages < 1) {
+    // The quota was checked above, before any page is taken back, so a 54B refusal changes nothing.
+    // Unused reserved pages are taken back first (docs 7a, not SINTRAN); the stop fires only when no
+    // user has an unused page left.
+    if (
+      this.userDirPageMissing(idx) &&
+      this.masterBlock.unreservedPages - reservedPages < 1 &&
+      !this.takeBackUnused(null, 1 - (this.masterBlock.unreservedPages - reservedPages))
+    ) {
       throw new Error(
         'what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an ' +
         'index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)',
@@ -1788,7 +1795,9 @@ export class NdfsFileSystem {
       const sp = this.readPage(mb.objectFilePointer.blockId);
       if (!BlockPointer.fromBytes(sp, Math.floor(pageIdx / MAX_OBJECT_FILE_POINTERS) * 4).isValid()) need = 1;
     }
-    if (need > mb.unreservedPages) {
+    // Unused reserved pages are taken back first (docs 7a, not SINTRAN); the stop still fires when no
+    // user has an unused page left.
+    if (need > mb.unreservedPages && !this.takeBackUnused(null, need - mb.unreservedPages)) {
       throw new Error(
         'what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an ' +
         'index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)',
@@ -1895,36 +1904,46 @@ export class NdfsFileSystem {
   private growReservationForHostWrite(user: UserEntry, expansion: number): void {
     const mb = this.masterBlock;
     const pool = mb.unreservedPages;
-    if (expansion > pool) {
-      let need = expansion - pool;
-      const others: UserEntry[] = [];
-      let spareAll = 0;
-      for (const u of this.userFile.getUsers()) {
-        if (u === user || u.pagesReserved <= u.pagesUsed) continue;
-        others.push(u);
-        spareAll += u.pagesReserved - u.pagesUsed;
-      }
-      if (need > spareAll) {
-        throw new Error(
-          `The disc is full: need ${expansion} pages for the reservation, ${pool} unreserved and ${spareAll} unused in the other users' reservations`,
-        );
-      }
-      // SYSTEM first, then the other users, the one with the most unused first.
-      others.sort((a, c) => {
-        if ((a.userIndex === 0) !== (c.userIndex === 0)) return a.userIndex === 0 ? -1 : 1;
-        return c.pagesReserved - c.pagesUsed - (a.pagesReserved - a.pagesUsed);
-      });
-      for (const u of others) {
-        if (need === 0) break;
-        const take = Math.min(need, u.pagesReserved - u.pagesUsed);
-        u.pagesReserved -= take;
-        mb.unreservedPages += take;
-        need -= take;
-        this.writeUserPage(u.userIndex);
-      }
+    if (expansion > pool && !this.takeBackUnused(user, expansion - pool)) {
+      throw new Error(
+        `The disc is full: need ${expansion} pages for the reservation, ${pool} unreserved and not enough unused in the other users' reservations`,
+      );
     }
     mb.unreservedPages -= expansion;
     user.pagesReserved += expansion;
+  }
+
+  /**
+   * Take `need` unused reserved pages back into the unreserved count, never from `exceptUser`: SYSTEM
+   * first, then the other users, the one with the most unused first (the lower user number on a tie).
+   * Each user it takes from has its entry written. The total is checked first, so a refusal (false: no
+   * page on the disc is free) changes nothing. Ronny's library convenience (2026-12-21), not SINTRAN
+   * (docs/NDFS-ALLOCATION-RULES.md 7a).
+   */
+  private takeBackUnused(exceptUser: UserEntry | null, need: number): boolean {
+    const mb = this.masterBlock;
+    const others: UserEntry[] = [];
+    let spareAll = 0;
+    for (const u of this.userFile.getUsers()) {
+      if (u === exceptUser || u.pagesReserved <= u.pagesUsed) continue;
+      others.push(u);
+      spareAll += u.pagesReserved - u.pagesUsed;
+    }
+    if (need > spareAll) return false;
+    others.sort((a, c) => {
+      if ((a.userIndex === 0) !== (c.userIndex === 0)) return a.userIndex === 0 ? -1 : 1;
+      const d = c.pagesReserved - c.pagesUsed - (a.pagesReserved - a.pagesUsed);
+      return d !== 0 ? d : a.userIndex - c.userIndex;
+    });
+    for (const u of others) {
+      if (need === 0) break;
+      const take = Math.min(need, u.pagesReserved - u.pagesUsed);
+      u.pagesReserved -= take;
+      mb.unreservedPages += take;
+      need -= take;
+      this.writeUserPage(u.userIndex);
+    }
+    return true;
   }
 
   /** True when the user-file data page that would hold `userIndex` is not there yet. */
@@ -1949,7 +1968,9 @@ export class NdfsFileSystem {
 
     // WUSER takes T + 1 off field 23B (S3FS 053444B-053524B): T = 0, the index page is there, and 1 for
     // this new data page. Below 0 is not read: stop by name.
-    if (mb.unreservedPages < 1) {
+    // Unused reserved pages are taken back first (docs 7a, not SINTRAN); the stop still fires when no
+    // user has an unused page left.
+    if (mb.unreservedPages < 1 && !this.takeBackUnused(null, 1)) {
       throw new Error(
         'what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an ' +
         'index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)',

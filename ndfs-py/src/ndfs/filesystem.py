@@ -463,8 +463,13 @@ class NdfsFileSystem:
             return False
         # WUSER on a user whose user-file data page does not exist yet takes 1 off field 23B; on an
         # empty pool what SINTRAN does is not read, so stop by name before anything changes.
+        # The quota was checked above, before any page is taken back, so a 54B refusal changes
+        # nothing. Unused reserved pages are taken back first (docs 7a, not SINTRAN); the stop fires
+        # only when no user has an unused page left.
         if (self._user_dir_page_missing(idx)
-                and self._master_block.unreserved_pages - reserved_pages < 1):
+                and self._master_block.unreserved_pages - reserved_pages < 1
+                and not self._take_back_unused(
+                    None, 1 - (self._master_block.unreserved_pages - reserved_pages))):
             raise NotImplementedError("what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)")
 
         user = UserEntry()
@@ -1946,7 +1951,9 @@ class NdfsFileSystem:
             sp = self._read_page(mb.object_file_pointer.block_id)
             if not BlockPointer.from_bytes(sp, (page_idx // MAX_OBJECT_FILE_POINTERS) * 4).is_valid():
                 need = 1
-        if need > mb.unreserved_pages:
+        # Unused reserved pages are taken back first (docs 7a, not SINTRAN); the stop still fires when
+        # no user has an unused page left.
+        if need > mb.unreserved_pages and not self._take_back_unused(None, need - mb.unreserved_pages):
             raise NotImplementedError("what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)")
 
         def alloc_page(charge: bool = False) -> int:
@@ -2024,26 +2031,33 @@ class NdfsFileSystem:
         """
         mb = self._master_block
         pool = mb.unreserved_pages
-        if expansion > pool:
-            need = expansion - pool
-            others = [u for u in self._user_file.get_users()
-                      if u is not user and u.pages_reserved > u.pages_used]
-            spare_all = sum(u.pages_reserved - u.pages_used for u in others)
-            if need > spare_all:
-                raise IOError(f"The disc is full: need {expansion} pages for the reservation, "
-                              f"{pool} unreserved and {spare_all} unused in the other users' reservations")
-            # SYSTEM first, then the other users, the one with the most unused first.
-            others.sort(key=lambda u: (u.user_index != 0, -(u.pages_reserved - u.pages_used)))
-            for u in others:
-                if need == 0:
-                    break
-                take = min(need, u.pages_reserved - u.pages_used)
-                u.pages_reserved -= take
-                mb.unreserved_pages += take
-                need -= take
-                self._write_user_page(u.user_index)
+        if expansion > pool and not self._take_back_unused(user, expansion - pool):
+            raise IOError(f"The disc is full: need {expansion} pages for the reservation, {pool} "
+                          f"unreserved and not enough unused in the other users' reservations")
         mb.unreserved_pages -= expansion
         user.pages_reserved += expansion
+
+    def _take_back_unused(self, except_user: Optional[UserEntry], need: int) -> bool:
+        """Take *need* unused reserved pages back into the unreserved count, never from
+        *except_user*: SYSTEM first, then the other users, the one with the most unused first (the
+        lower user number on a tie). Each user it takes from has its entry written. The total is
+        checked first, so a refusal (False: no page on the disc is free) changes nothing. Ronny's
+        library convenience (2026-12-21), not SINTRAN (docs/NDFS-ALLOCATION-RULES.md 7a)."""
+        mb = self._master_block
+        others = [u for u in self._user_file.get_users()
+                  if u is not except_user and u.pages_reserved > u.pages_used]
+        if need > sum(u.pages_reserved - u.pages_used for u in others):
+            return False
+        others.sort(key=lambda u: (u.user_index != 0, -(u.pages_reserved - u.pages_used), u.user_index))
+        for u in others:
+            if need == 0:
+                break
+            take = min(need, u.pages_reserved - u.pages_used)
+            u.pages_reserved -= take
+            mb.unreserved_pages += take
+            need -= take
+            self._write_user_page(u.user_index)
+        return True
 
     def _user_dir_page_missing(self, user_index: int) -> bool:
         """True when the user-file data page that would hold *user_index* is not there yet."""
@@ -2080,7 +2094,9 @@ class NdfsFileSystem:
 
         # WUSER takes T + 1 off field 23B (S3FS 053444B-053524B): T = 0, the index page is there, and 1
         # for this new data page. Below 0 is not read: stop by name.
-        if mb.unreserved_pages < 1:
+        # Unused reserved pages are taken back first (docs 7a, not SINTRAN); the stop still fires when
+        # no user has an unused page left.
+        if mb.unreserved_pages < 1 and not self._take_back_unused(None, 1):
             raise NotImplementedError("what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)")
         blk = self._bit_file.find_free_hint()
         if blk < 0:
