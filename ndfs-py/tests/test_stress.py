@@ -25,7 +25,7 @@ class TestManyUsers:
     def test_50_users(self):
         ndfs = _make_large_fs()
         for i in range(50):
-            result = ndfs.add_user(f"USER{i:03d}", 50)
+            result = ndfs.add_user(f"USER{i:03d}", 40)  # 50 x 40 fits the pool of 2495 (54B above it)
             assert result is True
         users = ndfs.get_users()
         assert len(users) == 51  # SYSTEM + 50
@@ -121,7 +121,7 @@ class TestMultiUserStress:
 
         # Create users
         for i in range(5):
-            ndfs.add_user(f"USR{i}", 500)
+            ndfs.add_user(f"USR{i}", 400)  # 5 x 400 fits the pool of 2495 (54B above it)
 
         # Write files for each user
         for u in range(5):

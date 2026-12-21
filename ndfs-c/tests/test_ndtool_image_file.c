@@ -19,6 +19,19 @@
 
 #define IMAGE_FILE_TMP "test_ndtool_image_file_tmp.ndfs"
 
+/* SYSTEM is made holding the pack's pages (all of a floppy's, half of a hard disk's), and
+ * GIVE-USER-SPACE refuses more than the unreserved pool (54B, also when a write raises a
+ * reservation). Tests that give other users pages first take SYSTEM's unused pages back
+ * (TAKE-USER-SPACE). */
+static ndfs_error_t give_back_system_quota(ndfs_filesystem_t *fs)
+{
+    ndfs_user_entry_t ue;
+    ndfs_error_t err = ndfs_get_user(fs, 0, &ue);
+    if (err != NDFS_OK)
+        return err;
+    return ndfs_update_user_quota(fs, 0, ue.pages_used);
+}
+
 static ndfs_filesystem_t *make_image(void)
 {
     ndfs_filesystem_t *fs = NULL;
@@ -67,6 +80,7 @@ static int test_save_writes_outside_shell(void)
     ctx.image_path = IMAGE_FILE_TMP;
     remove(IMAGE_FILE_TMP);
 
+    TEST_ASSERT_OK(give_back_system_quota(ctx.fs));
     TEST_ASSERT_OK(ndfs_add_user(ctx.fs, "ALICE", 10));
     TEST_ASSERT_EQUAL(0, ndtool_save_image(&ctx));
     TEST_ASSERT(file_has_user("ALICE"));
@@ -90,6 +104,7 @@ static int test_shell_writes_only_on_save(void)
     TEST_ASSERT_EQUAL(0, ndtool_write_image(&ctx));   /* the file before */
 
     ctx.in_shell = true;
+    TEST_ASSERT_OK(give_back_system_quota(ctx.fs));
     TEST_ASSERT_OK(ndfs_add_user(ctx.fs, "ALICE", 10));
     TEST_ASSERT_EQUAL(0, ndtool_save_image(&ctx));    /* what a cmd_* calls */
     TEST_ASSERT(ctx.shell_unsaved);
@@ -117,6 +132,7 @@ static int test_dry_run_writes_nothing(void)
     TEST_ASSERT_EQUAL(0, ndtool_write_image(&ctx));
 
     ctx.dry_run = true;
+    TEST_ASSERT_OK(give_back_system_quota(ctx.fs));
     TEST_ASSERT_OK(ndfs_add_user(ctx.fs, "ALICE", 10));
     TEST_ASSERT_EQUAL(0, ndtool_save_image(&ctx));
     TEST_ASSERT(!file_has_user("ALICE"));
@@ -143,6 +159,7 @@ static int test_apply_xat_dates(void)
     memset(&ctx, 0, sizeof(ctx));
     ctx.fs = make_image();
     TEST_ASSERT_NOT_NULL(ctx.fs);
+    TEST_ASSERT_OK(give_back_system_quota(ctx.fs));
     TEST_ASSERT_OK(ndfs_add_user(ctx.fs, "ALICE", 10));
     TEST_ASSERT_OK(ndfs_write_file(ctx.fs, "ALICE/A:TEXT", (const uint8_t *)"abc", 3));
     TEST_ASSERT_OK(ndfs_get_file_properties(ctx.fs, "ALICE/A:TEXT", &p));

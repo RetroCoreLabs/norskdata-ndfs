@@ -30,6 +30,19 @@
 #define TEST_TOTAL_PAGES 32
 #define TEST_IMAGE_SIZE  (TEST_TOTAL_PAGES * NDFS_PAGE_SIZE)
 
+/* SYSTEM is made holding the pack's pages (all of a floppy's, half of a hard disk's), and
+ * GIVE-USER-SPACE refuses more than the unreserved pool (54B, also when a write raises a
+ * reservation). Tests that give other users pages first take SYSTEM's unused pages back
+ * (TAKE-USER-SPACE). */
+static ndfs_error_t give_back_system_quota(ndfs_filesystem_t *fs)
+{
+    ndfs_user_entry_t ue;
+    ndfs_error_t err = ndfs_get_user(fs, 0, &ue);
+    if (err != NDFS_OK)
+        return err;
+    return ndfs_update_user_quota(fs, 0, ue.pages_used);
+}
+
 static uint8_t *create_test_image(void)
 {
     uint8_t *img = (uint8_t *)calloc(TEST_IMAGE_SIZE, 1);
@@ -351,6 +364,7 @@ static int test_add_user(void)
 
     ndfs_open_buffer_copy(img, TEST_IMAGE_SIZE, false, &fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     TEST_ASSERT_OK(ndfs_add_user(fs, "GUEST", 100));
 
     ndfs_get_users(fs, &users, &count);
@@ -379,6 +393,7 @@ static int test_remove_user(void)
     TEST_ASSERT_EQUAL(NDFS_ERR_HAS_FILES, ndfs_remove_user(fs, 0));
 
     /* Add a user without files, then remove */
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     ndfs_add_user(fs, "TEMP", 50);
     ndfs_get_users(fs, &users, &count);
     {
@@ -933,6 +948,7 @@ static int test_new_file_lands_in_owning_user_region(void)
     uint8_t guest_idx;
 
     ndfs_open_buffer_copy(img, TEST_IMAGE_SIZE, false, &fs);
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     TEST_ASSERT_OK(ndfs_add_user(fs, "GUEST", 200));
     ndfs_get_users(fs, &users, &count);
     /* GUEST is the second user; capture its (non-zero) index. */

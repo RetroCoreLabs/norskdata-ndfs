@@ -26,6 +26,19 @@
 /* ---- Helpers ---- */
 
 /* A pack big enough to hold well past 256 one-page files. */
+/* SYSTEM is made holding the pack's pages (all of a floppy's, half of a hard disk's), and
+ * GIVE-USER-SPACE refuses more than the unreserved pool (54B, also when a write raises a
+ * reservation). Tests that give other users pages first take SYSTEM's unused pages back
+ * (TAKE-USER-SPACE). */
+static ndfs_error_t give_back_system_quota(ndfs_filesystem_t *fs)
+{
+    ndfs_user_entry_t ue;
+    ndfs_error_t err = ndfs_get_user(fs, 0, &ue);
+    if (err != NDFS_OK)
+        return err;
+    return ndfs_update_user_quota(fs, 0, ue.pages_used);
+}
+
 static ndfs_filesystem_t *create_pack(const char *name, uint32_t pages)
 {
     ndfs_filesystem_t *fs = NULL;
@@ -507,6 +520,7 @@ static int test_user_eight_block_one_is_at_page_2112(void)
 
     TEST_ASSERT_NOT_NULL(fs);
     /* Users 1..8 after SYSTEM; the eighth gets index 8. */
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (i = 1; i <= 8; i++) {
         char name[16];
         snprintf(name, sizeof(name), "USR%d", i);
@@ -690,9 +704,11 @@ static int test_highest_user_block_one_is_at_page_4088(void)
     int i;
 
     TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (i = 1; i <= 255; i++) {
         snprintf(name, sizeof(name), "U%d", i);
-        TEST_ASSERT_OK(ndfs_add_user(fs, name, 600));
+        TEST_ASSERT_OK(ndfs_add_user(
+            fs, name, i == 255 ? 600 : 0)); /* only U255 writes; 255 x 600 is more than the pack */
     }
     TEST_ASSERT_OK(ndfs_get_user(fs, 255, &ue));
     TEST_ASSERT_EQUAL(0, strcmp(ue.user_name, "U255"));

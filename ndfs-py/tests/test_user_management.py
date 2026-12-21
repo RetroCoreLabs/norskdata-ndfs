@@ -12,7 +12,7 @@ from ndfs.constants import NDFS_PAGE_SIZE
 from ndfs.types import ImageTemplate, ImageCreationOptions, UserCreationInfo
 
 
-def _make_fs(pages=200):
+def _make_fs(pages=4000):
     opts = ImageCreationOptions(
         template=ImageTemplate.Custom,
         directory_name="USERMGMT",
@@ -151,7 +151,7 @@ class TestUppercaseNames:
 
 class TestMaxUsers:
     def test_add_many_users(self):
-        ndfs = _make_fs(500)
+        ndfs = _make_fs(4000)  # the pool must give these users their pages (54B)
         # Add 30 users (SYSTEM is already there)
         for i in range(30):
             result = ndfs.add_user(f"USER{i:03d}", 10)
@@ -188,7 +188,7 @@ class TestUserPersistence:
         # exist for the rest of the session but vanish on the next mount.
         # This test only catches that if it round-trips through a real
         # export/reopen (in-memory-only state would hide the bug).
-        ndfs1 = _make_fs(pages=1000)
+        ndfs1 = _make_fs(pages=4000)  # the pool must give these users their pages (54B)
         expected_names = []
         for i in range(40):
             name = f"USER{i:03d}"

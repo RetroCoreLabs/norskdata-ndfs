@@ -9,11 +9,11 @@ import pytest
 
 from ndfs.filesystem import NdfsFileSystem
 from ndfs.constants import NDFS_PAGE_SIZE, MASTER_BLOCK_OFFSET, EXTENDED_INFO_OFFSET
-from ndfs.endian import read_uint32_be
+from ndfs.endian import read_uint32_be, write_uint32_be
 from ndfs.types import ImageTemplate, ImageCreationOptions
 
 
-def _make_fs(pages=200):
+def _make_fs(pages=4000):
     opts = ImageCreationOptions(
         template=ImageTemplate.Custom,
         directory_name="PERSIST",
@@ -372,3 +372,122 @@ def test_surgical_write_preserves_empty_type():
     # Export + reload: the empty type must survive, not become "DATA".
     fs2 = NdfsFileSystem(fs.to_buffer())
     assert fs2.get_metadata("SYSTEM/NOTYPE").type == ""
+
+
+def _with_unreserved(fs: NdfsFileSystem, value: int) -> NdfsFileSystem:
+    """Write *value* into the stored Unreserved Pages word and open the image again. The value is one
+    no formula gives, so a recount shows at once."""
+    buf = bytearray(fs.to_buffer())
+    write_uint32_be(buf, MASTER_BLOCK_OFFSET + 0x1C, value)
+    return NdfsFileSystem(buf)
+
+
+def _index_of(fs: NdfsFileSystem, name: str) -> int:
+    for u in fs.get_users():
+        if u.user_name == name:
+            return u.user_index
+    return -1
+
+
+class TestStoredUnreservedCount:
+    """The stored Unreserved Pages count (directory field 23B) is SINTRAN's own counter. Ronny decided
+    2026-12-21 that the library keeps it and changes it only in the steps SINTRAN's code makes
+    (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/
+    141531-DIRST/README.md); it is never worked out again from a formula."""
+
+    def test_files_keep_the_stored_value(self):
+        fs = _with_unreserved(_make_fs(40000), 4986)
+        fs.write_file("SYSTEM/KEEP:DATA", b"x" * 3000)
+        assert _raw_unreserved_pages(fs) == 4986
+        fs.delete_file("SYSTEM/KEEP:DATA")
+        assert _raw_unreserved_pages(fs) == 4986
+
+    def test_lane2_dst4_steps(self):
+        # Measured on lane 2 (SINTRAN III VSX/500 L, nd-lang tools/image/lane2-commands/DST4.cmds):
+        # CREATE-USER 4986 -> 4986, GIVE-USER-SPACE 10 -> 4976, TAKE-USER-SPACE 5 -> 4981,
+        # DELETE-USER -> 4986.
+        fs = _with_unreserved(_make_fs(40000), 4986)
+        assert fs.add_user("LANE2DST", 0)
+        assert _raw_unreserved_pages(fs) == 4986
+        idx = _index_of(fs, "LANE2DST")
+        assert fs.update_user_quota(idx, 10)
+        assert _raw_unreserved_pages(fs) == 4976
+        assert fs.update_user_quota(idx, 5)
+        assert _raw_unreserved_pages(fs) == 4981
+        assert fs.remove_user(idx)
+        assert _raw_unreserved_pages(fs) == 4986
+
+    def test_give_refused_against_stored_value(self):
+        fs = _with_unreserved(_make_fs(40000), 5)
+        assert not fs.add_user("TOOBIG", 6)
+        assert _index_of(fs, "TOOBIG") == -1
+        assert _raw_unreserved_pages(fs) == 5
+        assert fs.add_user("FITS", 5)
+        assert _raw_unreserved_pages(fs) == 0
+        assert not fs.update_user_quota(_index_of(fs, "FITS"), 6)
+        assert _raw_unreserved_pages(fs) == 0
+
+    def test_new_user_file_page_takes_one(self):
+        # WUSER: users 0..31 share user-file data page 0; user 32 needs page 1 (T + 1 = 1).
+        fs = _with_unreserved(_make_fs(40000), 4986)
+        for i in range(1, 32):
+            assert fs.add_user("WU%02d" % i, 0)
+        assert _raw_unreserved_pages(fs) == 4986
+        assert fs.add_user("WU32", 0)
+        assert _index_of(fs, "WU32") == 32
+        assert _raw_unreserved_pages(fs) == 4985
+
+    def test_new_user_file_page_on_empty_pool_stops_by_name(self):
+        fs = _with_unreserved(_make_fs(40000), 0)
+        for i in range(1, 32):
+            assert fs.add_user("WZ%02d" % i, 0)
+        with pytest.raises(NotImplementedError, match="not read"):
+            fs.add_user("WZ32", 0)
+        assert _index_of(fs, "WZ32") == -1
+        assert _raw_unreserved_pages(fs) == 0
+
+    def test_new_object_file_page_charged_to_user(self):
+        fs = _with_unreserved(_make_fs(40000), 4986)
+        assert fs.add_user("WOBUSER", 100)
+        assert _raw_unreserved_pages(fs) == 4886
+        idx = _index_of(fs, "WOBUSER")
+        fs.write_file("WOBUSER/ONE:DATA", b"y" * NDFS_PAGE_SIZE)
+        assert _raw_unreserved_pages(fs) == 4886
+        # A second file of the same size goes in the same object-file page: the first took one page more.
+        first = fs.get_user(idx).pages_used
+        fs.write_file("WOBUSER/TWO:DATA", b"y" * NDFS_PAGE_SIZE)
+        assert first - (fs.get_user(idx).pages_used - first) == 1
+        assert _raw_unreserved_pages(fs) == 4886
+
+    def test_object_file_turns_subindexed_takes_two(self):
+        # WINDX: the new sub-index page and the new index page, 2, as on lane 2 (OBG7).
+        fs = _with_unreserved(_make_fs(40000), 4986)
+        for i in range(1, 65):
+            assert fs.add_user("WX%02d" % i, 0)
+        assert _raw_unreserved_pages(fs) == 4984  # users 32 and 64 each took a user-file page
+        assert _index_of(fs, "WX64") == 64
+        assert fs.update_user_quota(64, 10)
+        assert _raw_unreserved_pages(fs) == 4974
+        fs.write_file("WX64/SUB:DATA", b"z" * NDFS_PAGE_SIZE)
+        assert _raw_unreserved_pages(fs) == 4972
+        first = fs.get_user(64).pages_used
+        fs.write_file("WX64/TWO:DATA", b"z" * NDFS_PAGE_SIZE)
+        assert first - (fs.get_user(64).pages_used - first) == 1  # the object-file page went to WX64
+        assert _raw_unreserved_pages(fs) == 4972
+
+    def test_quota_raise_is_a_give(self):
+        # A write past the reservation (not strict) raises it as a GIVE-USER-SPACE: the pages come off
+        # the stored count, and it is refused (54B) when the count holds fewer.
+        fs = _with_unreserved(_make_fs(40000), 4986)
+        assert fs.add_user("RAISER", 0)
+        idx = _index_of(fs, "RAISER")
+        fs.write_file("RAISER/ONE:DATA", b"r" * NDFS_PAGE_SIZE)
+        reserved = fs.get_user(idx).pages_reserved
+        assert reserved > 0
+        assert _raw_unreserved_pages(fs) == 4986 - reserved
+
+        fs = _with_unreserved(_make_fs(40000), 0)
+        assert fs.add_user("RAISER", 0)
+        with pytest.raises(IOError, match="54B"):
+            fs.write_file("RAISER/ONE:DATA", b"r" * NDFS_PAGE_SIZE)
+        assert _raw_unreserved_pages(fs) == 0

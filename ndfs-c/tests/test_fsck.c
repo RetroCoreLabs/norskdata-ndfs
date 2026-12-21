@@ -41,6 +41,19 @@
 
 /* ---- Helper: create a writable image (mirrors test_write_comprehensive.c) ---- */
 
+/* SYSTEM is made holding the pack's pages (all of a floppy's, half of a hard disk's), and
+ * GIVE-USER-SPACE refuses more than the unreserved pool (54B, also when a write raises a
+ * reservation). Tests that give other users pages first take SYSTEM's unused pages back
+ * (TAKE-USER-SPACE). */
+static ndfs_error_t give_back_system_quota(ndfs_filesystem_t *fs)
+{
+    ndfs_user_entry_t ue;
+    ndfs_error_t err = ndfs_get_user(fs, 0, &ue);
+    if (err != NDFS_OK)
+        return err;
+    return ndfs_update_user_quota(fs, 0, ue.pages_used);
+}
+
 static ndfs_filesystem_t *create_writable(ndfs_image_template_t tmpl,
                                           const char *name)
 {
@@ -162,9 +175,11 @@ static int test_fsck_many_users_no_orphans(void)
     const int num_users = 40; /* SYSTEM (slot 0) + 40 spills into the second user page */
 
     TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (u = 0; u < num_users; u++) {
         snprintf(uname, sizeof(uname), "FUSER%03d", u);
-        TEST_ASSERT_OK(ndfs_add_user(fs, uname, (uint32_t)(u + 1)));
+        TEST_ASSERT_OK(ndfs_add_user(
+            fs, uname, (uint32_t)(u % 5 + 1))); /* fits the floppy's pool (GIVE-USER-SPACE 54B) */
     }
 
     TEST_ASSERT_OK(ndfs_fsck(fs, &report, &fsck_errors));

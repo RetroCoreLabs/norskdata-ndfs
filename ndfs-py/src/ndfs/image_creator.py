@@ -214,6 +214,9 @@ def create_image(options: ImageCreationOptions) -> bytearray:
 
     # Pages left for the user quota: capacity - page 0 - the bit file - the user file (index block +
     # data page) - the object file index block. Unreserved Pages is this minus the sum of the user quotas.
+    # These are SINTRAN's steps, written once when the image is made (docs/NDFS-ALLOCATION-RULES.md 7a):
+    # CREATE-DIRECTORY (size - page 0 - bit-file pages), WUSER (T + 1 = 2), WOBJE (T = 1), then
+    # GIVE-USER-SPACE of the quota. After that the stored count is only changed step by step.
     if cap < 40 + bitmap_pages:
         raise ValueError("disk too small")
     avail = cap - 1 - bitmap_pages - 2 - 1

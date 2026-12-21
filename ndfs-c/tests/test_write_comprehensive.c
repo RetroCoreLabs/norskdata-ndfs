@@ -16,6 +16,19 @@
  * bypassing the filesystem API entirely -- this is what real SINTRAN would
  * read to report free space without rescanning the bitmap, so a test that
  * only calls ndfs_get_free_pages() would not catch a stale on-disk copy. */
+/* SYSTEM is made holding the pack's pages (all of a floppy's, half of a hard disk's), and
+ * GIVE-USER-SPACE refuses more than the unreserved pool (54B, also when a write raises a
+ * reservation). Tests that give other users pages first take SYSTEM's unused pages back
+ * (TAKE-USER-SPACE). */
+static ndfs_error_t give_back_system_quota(ndfs_filesystem_t *fs)
+{
+    ndfs_user_entry_t ue;
+    ndfs_error_t err = ndfs_get_user(fs, 0, &ue);
+    if (err != NDFS_OK)
+        return err;
+    return ndfs_update_user_quota(fs, 0, ue.pages_used);
+}
+
 static uint32_t read_raw_unreserved_pages(ndfs_filesystem_t *fs)
 {
     uint8_t *buf = NULL;
@@ -298,6 +311,7 @@ static int test_add_multiple_users(void)
 
     TEST_ASSERT_NOT_NULL(fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     TEST_ASSERT_OK(ndfs_add_user(fs, "ALICE", 50));
     TEST_ASSERT_OK(ndfs_add_user(fs, "BOB", 30));
     TEST_ASSERT_OK(ndfs_add_user(fs, "CHARLIE", 20));
@@ -335,9 +349,11 @@ static int test_add_users_beyond_first_page(void)
 
     TEST_ASSERT_NOT_NULL(fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (u = 0; u < num_users; u++) {
         snprintf(uname, sizeof(uname), "USER%03d", u);
-        TEST_ASSERT_OK(ndfs_add_user(fs, uname, (uint32_t)(u + 1)));
+        TEST_ASSERT_OK(ndfs_add_user(
+            fs, uname, (uint32_t)(u % 5 + 1))); /* fits the floppy's pool (GIVE-USER-SPACE 54B) */
     }
 
     /* In-memory state alone would hide the bug (it lives in fs->users[]
@@ -360,7 +376,7 @@ static int test_add_users_beyond_first_page(void)
         for (i = 0; i < count; i++) {
             if (strcmp(users[i].user_name, "USER039") == 0) {
                 found = 1;
-                TEST_ASSERT_EQUAL(40, users[i].pages_reserved);
+                TEST_ASSERT_EQUAL(5, users[i].pages_reserved); /* user 39: 39 % 5 + 1 */
                 TEST_ASSERT(users[i].user_index >= NDFS_ENTRIES_PER_PAGE);
                 break;
             }
@@ -383,6 +399,7 @@ static int test_write_file_per_user(void)
 
     TEST_ASSERT_NOT_NULL(fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     TEST_ASSERT_OK(ndfs_add_user(fs, "ALICE", 50));
 
     TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/SYSFILE:DATA",
@@ -420,6 +437,7 @@ static int test_remove_user_with_no_files(void)
 
     TEST_ASSERT_NOT_NULL(fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     TEST_ASSERT_OK(ndfs_add_user(fs, "TEMP", 10));
 
     TEST_ASSERT_OK(ndfs_get_users(fs, &users, &count));
@@ -504,9 +522,11 @@ static int test_stress_users_and_files(void)
     TEST_ASSERT_NOT_NULL(fs);
 
     /* Create users */
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (u = 0; u < num_users; u++) {
         snprintf(uname, sizeof(uname), "USER%03d", u);
-        TEST_ASSERT_OK(ndfs_add_user(fs, uname, 50));
+        TEST_ASSERT_OK(
+            ndfs_add_user(fs, uname, 10)); /* fits the floppy's pool (GIVE-USER-SPACE 54B) */
     }
 
     /* Verify user count */
@@ -710,6 +730,7 @@ static int test_surgical_write_preserves_empty_type(void)
 
     /* Unrelated mutation: add a brand-new user. Must not touch the SYSTEM
      * object page that holds NOTYPE. */
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     TEST_ASSERT_OK(ndfs_add_user(fs, "BACKUP", 50));
 
     /* Export + reload: the empty type must survive, not become "DATA". */
@@ -734,8 +755,10 @@ static int test_friends_add_list_remove(void)
     ndfs_filesystem_t *fs2 = NULL;
 
     TEST_ASSERT_NOT_NULL(fs);
-    TEST_ASSERT_OK(ndfs_add_user(fs, "ALICE", 100));
-    TEST_ASSERT_OK(ndfs_add_user(fs, "BOB", 100));
+    TEST_ASSERT_OK(give_back_system_quota(fs));
+    TEST_ASSERT_OK(
+        ndfs_add_user(fs, "ALICE", 20)); /* fits the floppy's pool (GIVE-USER-SPACE 54B) */
+    TEST_ASSERT_OK(ndfs_add_user(fs, "BOB", 20));
 
     /* Add BOB as a friend of ALICE with RW. */
     TEST_ASSERT_OK(ndfs_add_friend(fs, "ALICE", "BOB", "RW"));
@@ -785,9 +808,11 @@ static int test_set_friend_access(void)
     ndfs_filesystem_t *fs2 = NULL;
 
     TEST_ASSERT_NOT_NULL(fs);
-    TEST_ASSERT_OK(ndfs_add_user(fs, "ALICE", 100));
-    TEST_ASSERT_OK(ndfs_add_user(fs, "BOB", 100));
-    TEST_ASSERT_OK(ndfs_add_user(fs, "CAROL", 100));
+    TEST_ASSERT_OK(give_back_system_quota(fs));
+    TEST_ASSERT_OK(
+        ndfs_add_user(fs, "ALICE", 20)); /* fits the floppy's pool (GIVE-USER-SPACE 54B) */
+    TEST_ASSERT_OK(ndfs_add_user(fs, "BOB", 20));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "CAROL", 20));
     TEST_ASSERT_OK(ndfs_add_friend(fs, "ALICE", "BOB", "RWA"));
     TEST_ASSERT_OK(ndfs_add_friend(fs, "ALICE", "CAROL", "R"));
 
@@ -880,6 +905,7 @@ static int test_set_default_file_access(void)
     ndfs_filesystem_t *fs2 = NULL;
 
     TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     TEST_ASSERT_OK(ndfs_add_user(fs, "ALICE", 100));
     TEST_ASSERT_OK(ndfs_get_default_file_access(fs, "ALICE", &bits));
     TEST_ASSERT_OK(ndfs_apply_access_triple(bits, "N,RWA,RWACD", &bits));
@@ -1366,9 +1392,11 @@ static int test_object_dir_converts_past_64_users(void)
 
     TEST_ASSERT_NOT_NULL(fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (u = 0; u < num_users; u++) {
         snprintf(uname, sizeof(uname), "OU%03d", u);
-        TEST_ASSERT_OK(ndfs_add_user(fs, uname, 10));
+        TEST_ASSERT_OK(
+            ndfs_add_user(fs, uname, 3)); /* fits the floppy's pool (GIVE-USER-SPACE 54B) */
     }
 
     /* One file per user, including every user from #64 upward -- these are
@@ -1433,6 +1461,7 @@ static int test_object_dir_30000_files_two_groups(void)
     TEST_ASSERT_OK(ndfs_create_image(&fs, &opts));
     TEST_ASSERT_NOT_NULL(fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (u = 0; u < num_users; u++) {
         snprintf(uname, sizeof(uname), "BU%03d", u);
         TEST_ASSERT_OK(ndfs_add_user(fs, uname, (uint32_t)(files_per_user + 10)));
@@ -1532,9 +1561,11 @@ static int test_object_dir_delete_recreate_in_second_group(void)
 
     TEST_ASSERT_NOT_NULL(fs);
 
+    TEST_ASSERT_OK(give_back_system_quota(fs));
     for (u = 0; u < num_setup_users; u++) {
         snprintf(uname, sizeof(uname), "DU%03d", u);
-        TEST_ASSERT_OK(ndfs_add_user(fs, uname, 10));
+        TEST_ASSERT_OK(
+            ndfs_add_user(fs, uname, 3)); /* fits the floppy's pool (GIVE-USER-SPACE 54B) */
     }
     strncpy(target_uname, uname, sizeof(target_uname) - 1); /* last user added */
     target_uname[sizeof(target_uname) - 1] = '\0';
@@ -1682,6 +1713,266 @@ static int test_unreserved_pages_is_the_quota_pool(void)
     raw = read_raw_unreserved_pages(fs);
     TEST_ASSERT_EQUAL(base, raw);
 
+    ndfs_close(fs);
+    return 0;
+}
+
+/* ---- The stored Unreserved Pages count is SINTRAN's own counter ----
+ *
+ * Ronny decided 2026-12-21: the library keeps the count stored in the master block (directory field
+ * 23B) and changes it only in the steps SINTRAN's code makes (NDInsight
+ * tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md).
+ * It is never worked out again from a formula. The tests below patch the stored word to a value no
+ * formula gives, so a recount shows at once. */
+
+/* Write @p value into the stored Unreserved Pages word and open the image again. */
+static ndfs_filesystem_t *reopen_with_unreserved(ndfs_filesystem_t *fs, uint32_t value)
+{
+    uint8_t *buf = NULL;
+    size_t size = 0;
+    ndfs_filesystem_t *out = NULL;
+
+    if (ndfs_to_buffer(fs, &buf, &size) != NDFS_OK)
+        return NULL;
+    ndfs_close(fs);
+    ndfs_write_u32be(buf, NDFS_MASTER_BLOCK_OFFSET + 0x1C, value);
+    if (ndfs_open_buffer_copy(buf, size, false, &out) != NDFS_OK)
+        out = NULL;
+    free(buf);
+    return out;
+}
+
+static uint8_t user_index_of(ndfs_filesystem_t *fs, const char *name)
+{
+    ndfs_user_entry_t *users = NULL;
+    size_t n = 0, k;
+    uint8_t idx = 255;
+
+    if (ndfs_get_users(fs, &users, &n) != NDFS_OK)
+        return 255;
+    for (k = 0; k < n; k++)
+        if (strcmp(users[k].user_name, name) == 0)
+            idx = users[k].user_index;
+    ndfs_free_users(users);
+    return idx;
+}
+
+static uint32_t user_pages_used(ndfs_filesystem_t *fs, uint8_t index)
+{
+    ndfs_user_entry_t *users = NULL;
+    size_t n = 0, k;
+    uint32_t used = 0;
+
+    if (ndfs_get_users(fs, &users, &n) != NDFS_OK)
+        return 0;
+    for (k = 0; k < n; k++)
+        if (users[k].user_index == index)
+            used = users[k].pages_used;
+    ndfs_free_users(users);
+    return used;
+}
+
+/* Writing and deleting a file leaves the stored count as it is. */
+static int test_unreserved_stored_value_is_kept(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "KEEP23"), 4986);
+    uint8_t buf[NDFS_PAGE_SIZE * 2];
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x55, sizeof(buf));
+    TEST_ASSERT_EQUAL(4986, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/KEEPFILE:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL(4986, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_delete_file(fs, "SYSTEM/KEEPFILE:DATA"));
+    TEST_ASSERT_EQUAL(4986, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* The steps measured on lane 2 (SINTRAN III VSX/500 L, nd-lang tools/image/lane2-commands/DST4.cmds,
+ * DIRECTORY-STATISTICS after each step): CREATE-USER 4986 -> 4986, GIVE-USER-SPACE 10 -> 4976,
+ * TAKE-USER-SPACE 5 -> 4981, DELETE-USER -> 4986. */
+static int test_unreserved_lane2_dst4_steps(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "DST4"), 4986);
+    uint8_t idx;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_add_user(fs, "LANE2DST", 0));
+    TEST_ASSERT_EQUAL(4986, read_raw_unreserved_pages(fs));
+    idx = user_index_of(fs, "LANE2DST");
+    TEST_ASSERT(idx != 255);
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, idx, 10));
+    TEST_ASSERT_EQUAL(4976, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, idx, 5));
+    TEST_ASSERT_EQUAL(4981, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_remove_user(fs, idx));
+    TEST_ASSERT_EQUAL(4986, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* GIVE-USER-SPACE refuses against the stored count (54B), also when a user is made with pages. */
+static int test_unreserved_give_refused_against_stored_value(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "GIVE54"), 5);
+    uint8_t idx;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_add_user(fs, "TOOBIG", 6));
+    TEST_ASSERT_EQUAL(255, user_index_of(fs, "TOOBIG"));
+    TEST_ASSERT_EQUAL(5, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "FITS", 5));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    idx = user_index_of(fs, "FITS");
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_update_user_quota(fs, idx, 6));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* WUSER: a user whose user-file data page does not exist yet takes T + 1 = 1 page (the index page is
+ * there). Users 0..31 share data page 0; user 32 needs page 1. */
+static int test_unreserved_new_user_file_page_takes_one(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "WUSER"), 4986);
+    char name[17];
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    for (i = 1; i <= 31; i++)
+    {
+        snprintf(name, sizeof(name), "WU%02d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 0));
+    }
+    TEST_ASSERT_EQUAL(4986, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "WU32", 0));
+    TEST_ASSERT_EQUAL(32, user_index_of(fs, "WU32"));
+    TEST_ASSERT_EQUAL(4985, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* WUSER on an empty pool: what SINTRAN does when field 23B would go below 0 is not read, so the
+ * library refuses by name (NDFS_ERR_OUT_OF_RANGE) and adds nothing. */
+static int test_unreserved_new_user_file_page_on_empty_pool_refused(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "WUSER0"), 0);
+    char name[17];
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    for (i = 1; i <= 31; i++)
+    {
+        snprintf(name, sizeof(name), "WZ%02d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 0));
+    }
+    TEST_ASSERT_EQUAL(NDFS_ERR_OUT_OF_RANGE, ndfs_add_user(fs, "WZ32", 0));
+    TEST_ASSERT_EQUAL(255, user_index_of(fs, "WZ32"));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* WOBJE: a new object-file data page is charged to the user (pages used + 1), not to field 23B. */
+static int test_unreserved_new_object_file_page_charged_to_user(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "WOBJE"), 4986);
+    uint8_t buf[NDFS_PAGE_SIZE];
+    uint8_t idx;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x55, sizeof(buf));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "WOBUSER", 100));
+    TEST_ASSERT_EQUAL(4886, read_raw_unreserved_pages(fs));
+    idx = user_index_of(fs, "WOBUSER");
+    TEST_ASSERT_EQUAL(0, user_pages_used(fs, idx));
+    TEST_ASSERT_OK(ndfs_write_file(fs, "WOBUSER/ONE:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL(4886, read_raw_unreserved_pages(fs));
+    /* A second file of the same size goes in the same object-file page: the first took one page more. */
+    {
+        uint32_t first = user_pages_used(fs, idx);
+        TEST_ASSERT_OK(ndfs_write_file(fs, "WOBUSER/TWO:DATA", buf, sizeof(buf)));
+        TEST_ASSERT_EQUAL(1, first - (user_pages_used(fs, idx) - first));
+        TEST_ASSERT_EQUAL(4886, read_raw_unreserved_pages(fs));
+    }
+    ndfs_close(fs);
+    return 0;
+}
+
+/* WINDX turning the object file sub-indexed takes the new sub-index page and the new index page: 2,
+ * as measured on lane 2 (OBG7, NDInsight .../052501-WINDX/README.md). User 64's entries start at
+ * object-file page 512. */
+static int test_unreserved_object_file_turns_subindexed_takes_two(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "WINDX"), 4986);
+    uint8_t buf[NDFS_PAGE_SIZE];
+    char name[17];
+    int i;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x55, sizeof(buf));
+    for (i = 1; i <= 64; i++)
+    {
+        snprintf(name, sizeof(name), "WX%02d", i);
+        TEST_ASSERT_OK(ndfs_add_user(fs, name, 0));
+    }
+    /* users 32 and 64 each took a user-file data page */
+    TEST_ASSERT_EQUAL(4984, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_EQUAL(64, user_index_of(fs, "WX64"));
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 64, 10));
+    TEST_ASSERT_EQUAL(4974, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_write_file(fs, "WX64/SUB:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL(4972, read_raw_unreserved_pages(fs));
+    {
+        uint32_t first = user_pages_used(fs, 64);
+        TEST_ASSERT_OK(ndfs_write_file(fs, "WX64/TWO:DATA", buf, sizeof(buf)));
+        TEST_ASSERT_EQUAL(
+            1, first - (user_pages_used(fs, 64) - first)); /* the object-file page went to WX64 */
+        TEST_ASSERT_EQUAL(4972, read_raw_unreserved_pages(fs));
+    }
+    ndfs_close(fs);
+    return 0;
+}
+
+/* A write past the reservation (not strict) raises it as a GIVE-USER-SPACE: the pages come off the
+ * stored count, and it is refused (54B) when the count holds fewer. */
+static int test_unreserved_quota_raise_is_a_give(void)
+{
+    ndfs_filesystem_t *fs =
+        reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "RAISE"), 4986);
+    uint8_t buf[NDFS_PAGE_SIZE];
+    uint8_t idx;
+    ndfs_user_entry_t *users = NULL;
+    size_t n = 0, k;
+    uint32_t reserved = 0;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x55, sizeof(buf));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "RAISER", 0));
+    idx = user_index_of(fs, "RAISER");
+    TEST_ASSERT_OK(ndfs_write_file(fs, "RAISER/ONE:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_OK(ndfs_get_users(fs, &users, &n));
+    for (k = 0; k < n; k++)
+        if (users[k].user_index == idx)
+            reserved = users[k].pages_reserved;
+    ndfs_free_users(users);
+    TEST_ASSERT(reserved > 0);
+    TEST_ASSERT_EQUAL(4986 - reserved, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+
+    fs = reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "RAISE0"), 0);
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_add_user(fs, "RAISER", 0));
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_write_file(fs, "RAISER/ONE:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
     ndfs_close(fs);
     return 0;
 }
@@ -2141,6 +2432,14 @@ void run_write_comprehensive_tests(void)
     RUN_TEST(test_overwrite_file);
     RUN_TEST(test_delete_reclaims_space);
     RUN_TEST(test_unreserved_pages_is_the_quota_pool);
+    RUN_TEST(test_unreserved_stored_value_is_kept);
+    RUN_TEST(test_unreserved_lane2_dst4_steps);
+    RUN_TEST(test_unreserved_give_refused_against_stored_value);
+    RUN_TEST(test_unreserved_new_user_file_page_takes_one);
+    RUN_TEST(test_unreserved_new_user_file_page_on_empty_pool_refused);
+    RUN_TEST(test_unreserved_new_object_file_page_charged_to_user);
+    RUN_TEST(test_unreserved_object_file_turns_subindexed_takes_two);
+    RUN_TEST(test_unreserved_quota_raise_is_a_give);
     RUN_TEST(test_give_and_take_user_space_refusals);
     RUN_TEST(test_unreserved_pages_persist_does_not_touch_extended_info);
     RUN_TEST(test_rename_file);

@@ -7,7 +7,7 @@ describe('Stress', () => {
   it('create image, add 50 users', () => {
     const fs = NdfsFileSystem.createImage({
       template: ImageTemplate.Custom,
-      customPages: 500,
+      customPages: 4000,
       directoryName: 'STRESS50',
     });
 
@@ -27,7 +27,7 @@ describe('Stress', () => {
 
     // Add 5 users
     for (let i = 0; i < 5; i++) {
-      fs.addUser(`USER${i}`, 2000);
+      fs.addUser(`USER${i}`, 150); // the pool is 995: GIVE-USER-SPACE refuses more (54B)
     }
 
     // Write 200 files: 40 per user

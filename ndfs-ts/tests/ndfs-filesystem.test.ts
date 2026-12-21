@@ -228,7 +228,7 @@ describe('NdfsFileSystem', () => {
   describe('user management', () => {
     it('adds a user', () => {
       const ndfs = new NdfsFileSystem(createTestImage());
-      expect(ndfs.addUser('NEWUSER', 500)).toBe(true);
+      expect(ndfs.addUser('NEWUSER', 30)).toBe(true); // the hand-made image's pool is 38 (54B above it)
       const users = ndfs.getUsers();
       expect(users.length).toBe(2);
     });
@@ -240,7 +240,7 @@ describe('NdfsFileSystem', () => {
 
     it('removes user with no files', () => {
       const ndfs = new NdfsFileSystem(createTestImage());
-      ndfs.addUser('TEMP', 100);
+      ndfs.addUser('TEMP', 30); // the pool is 38 (54B above it)
       const tempUser = ndfs.getUsers().find((u) => u.userName === 'TEMP');
       expect(ndfs.removeUser(tempUser!.userIndex)).toBe(true);
     });
@@ -275,7 +275,7 @@ describe('NdfsFileSystem', () => {
     it('survives export and re-import', () => {
       const ndfs1 = new NdfsFileSystem(createTestImage(200));
       ndfs1.writeFile('SYSTEM/PERSIST:DATA', new TextEncoder().encode('persistent data'));
-      ndfs1.addUser('USER2', 300);
+      ndfs1.addUser('USER2', 100); // the pool is 188 (54B above it)
 
       const exported = ndfs1.toBuffer();
       const ndfs2 = new NdfsFileSystem(exported);
@@ -377,7 +377,7 @@ describe('NdfsFileSystem', () => {
   describe('generateReport', () => {
     it('names the volume and counts users/files', () => {
       const ndfs = new NdfsFileSystem(createTestImage());
-      ndfs.addUser('GUEST', 50);
+      ndfs.addUser('GUEST', 30); // the pool is 38 (54B above it)
       ndfs.writeFile('SYSTEM/REPORTME:DATA', new TextEncoder().encode('x'.repeat(10)));
 
       const report = ndfs.generateReport();

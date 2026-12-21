@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { NdfsFileSystem } from '../src/ndfs-filesystem.js';
 import { ImageTemplate } from '../src/types.js';
 import { NDFS_PAGE_SIZE, MASTER_BLOCK_OFFSET, EXTENDED_INFO_OFFSET } from '../src/constants.js';
-import { readUint32BE } from '../src/endian.js';
+import { readUint32BE, writeUint32BE } from '../src/endian.js';
 import { applyAccessTriple } from '../src/access-permissions.js';
 
-function createFS(pages: number = 200): NdfsFileSystem {
+function createFS(pages: number = 4000): NdfsFileSystem {
   return NdfsFileSystem.createImage({
     template: ImageTemplate.Custom,
     customPages: pages,
@@ -286,5 +286,121 @@ describe('WritePersistence', () => {
 
     const extAfter = readExtendedInfoBytes(fs);
     expect(Array.from(extAfter)).toEqual(Array.from(extBefore));
+  });
+});
+
+/** Write `value` into the stored Unreserved Pages word and open the image again. The value is one no
+ * formula gives, so a recount shows at once. */
+function withUnreserved(fsys: NdfsFileSystem, value: number): NdfsFileSystem {
+  const buf = new Uint8Array(fsys.toBuffer());
+  writeUint32BE(buf, MASTER_BLOCK_OFFSET + 0x1c, value);
+  return new NdfsFileSystem(buf);
+}
+
+function indexOf(fsys: NdfsFileSystem, name: string): number {
+  for (const u of fsys.getUsers()) if (u.userName === name) return u.userIndex;
+  return -1;
+}
+
+const pad2 = (i: number): string => (i < 10 ? '0' : '') + i;
+
+// The stored Unreserved Pages count (directory field 23B) is SINTRAN's own counter. Ronny decided
+// 2026-12-21 that the library keeps it and changes it only in the steps SINTRAN's code makes (NDInsight
+// tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md);
+// it is never worked out again from a formula.
+describe('Stored unreserved count', () => {
+  it('files keep the stored value', () => {
+    const f = withUnreserved(createFS(40000), 4986);
+    f.writeFile('SYSTEM/KEEP:DATA', new Uint8Array(3000).fill(0x55));
+    expect(readOnDiskUnreservedPages(f)).toBe(4986);
+    f.deleteFile('SYSTEM/KEEP:DATA');
+    expect(readOnDiskUnreservedPages(f)).toBe(4986);
+  });
+
+  it('lane-2 DST4 steps', () => {
+    // Measured on lane 2 (SINTRAN III VSX/500 L, nd-lang tools/image/lane2-commands/DST4.cmds):
+    // CREATE-USER 4986 -> 4986, GIVE-USER-SPACE 10 -> 4976, TAKE-USER-SPACE 5 -> 4981, DELETE-USER -> 4986.
+    const f = withUnreserved(createFS(40000), 4986);
+    expect(f.addUser('LANE2DST', 0)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4986);
+    const idx = indexOf(f, 'LANE2DST');
+    expect(f.updateUserQuota(idx, 10)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4976);
+    expect(f.updateUserQuota(idx, 5)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4981);
+    expect(f.removeUser(idx)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4986);
+  });
+
+  it('GIVE refused against the stored value (54B)', () => {
+    const f = withUnreserved(createFS(40000), 5);
+    expect(f.addUser('TOOBIG', 6)).toBe(false);
+    expect(indexOf(f, 'TOOBIG')).toBe(-1);
+    expect(readOnDiskUnreservedPages(f)).toBe(5);
+    expect(f.addUser('FITS', 5)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+    expect(f.updateUserQuota(indexOf(f, 'FITS'), 6)).toBe(false);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+  });
+
+  it('a new user-file data page takes one (WUSER)', () => {
+    const f = withUnreserved(createFS(40000), 4986);
+    for (let i = 1; i <= 31; i++) expect(f.addUser('WU' + pad2(i), 0)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4986);
+    expect(f.addUser('WU32', 0)).toBe(true);
+    expect(indexOf(f, 'WU32')).toBe(32);
+    expect(readOnDiskUnreservedPages(f)).toBe(4985);
+  });
+
+  it('a new user-file data page on an empty pool stops by name', () => {
+    const f = withUnreserved(createFS(40000), 0);
+    for (let i = 1; i <= 31; i++) expect(f.addUser('WZ' + pad2(i), 0)).toBe(true);
+    expect(() => f.addUser('WZ32', 0)).toThrow(/not read/);
+    expect(indexOf(f, 'WZ32')).toBe(-1);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+  });
+
+  it('a new object-file data page is charged to the user (WOBJE)', () => {
+    const f = withUnreserved(createFS(40000), 4986);
+    expect(f.addUser('WOBUSER', 100)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4886);
+    const idx = indexOf(f, 'WOBUSER');
+    f.writeFile('WOBUSER/ONE:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x79));
+    expect(readOnDiskUnreservedPages(f)).toBe(4886);
+    // A second file of the same size goes in the same object-file page: the first took one page more.
+    const first = f.getUser(idx)!.pagesUsed;
+    f.writeFile('WOBUSER/TWO:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x79));
+    expect(first - (f.getUser(idx)!.pagesUsed - first)).toBe(1);
+    expect(readOnDiskUnreservedPages(f)).toBe(4886);
+  });
+
+  it('the object file turning sub-indexed takes two (WINDX)', () => {
+    const f = withUnreserved(createFS(40000), 4986);
+    for (let i = 1; i <= 64; i++) expect(f.addUser('WX' + pad2(i), 0)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4984); // users 32 and 64 each took a user-file page
+    expect(indexOf(f, 'WX64')).toBe(64);
+    expect(f.updateUserQuota(64, 10)).toBe(true);
+    expect(readOnDiskUnreservedPages(f)).toBe(4974);
+    f.writeFile('WX64/SUB:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x7a));
+    expect(readOnDiskUnreservedPages(f)).toBe(4972);
+    const first = f.getUser(64)!.pagesUsed;
+    f.writeFile('WX64/TWO:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x7a));
+    expect(first - (f.getUser(64)!.pagesUsed - first)).toBe(1); // the object-file page went to WX64
+    expect(readOnDiskUnreservedPages(f)).toBe(4972);
+  });
+
+  it('a write past the reservation raises it as a GIVE-USER-SPACE (54B when short)', () => {
+    let f = withUnreserved(createFS(40000), 4986);
+    expect(f.addUser('RAISER', 0)).toBe(true);
+    const idx = indexOf(f, 'RAISER');
+    f.writeFile('RAISER/ONE:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x72));
+    const reserved = f.getUser(idx)!.pagesReserved;
+    expect(reserved).toBeGreaterThan(0);
+    expect(readOnDiskUnreservedPages(f)).toBe(4986 - reserved);
+
+    f = withUnreserved(createFS(40000), 0);
+    expect(f.addUser('RAISER', 0)).toBe(true);
+    expect(() => f.writeFile('RAISER/ONE:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x72))).toThrow(/54B/);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
   });
 });

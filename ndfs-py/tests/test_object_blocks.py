@@ -604,7 +604,9 @@ def test_overflow_block_skips_a_group_owned_by_another_user():
 
     # Users are created in order, so make enough to reach index 72.
     while len(fs.get_users()) <= USERS_PER_INDEX_BLOCK + 8:
-        fs.add_user(f"U{len(fs.get_users()):03d}", 200)
+        # 0 pages: the pool cannot give 73 users 200 each (GIVE-USER-SPACE 54B); the writer gets its
+        # pages when its writes raise its reservation.
+        assert fs.add_user(f"U{len(fs.get_users()):03d}", 0)
 
     low = fs.get_users()[8]
     colliding_index = USERS_PER_INDEX_BLOCK + low.user_index      # 64 + 8 = 72
@@ -638,7 +640,9 @@ def test_overflow_block_numbers_stay_contiguous_when_a_group_is_skipped():
 
     fs = _make_fs(pages=20000, name="SKIPNUM")
     while len(fs.get_users()) <= USERS_PER_INDEX_BLOCK + 8:
-        fs.add_user(f"U{len(fs.get_users()):03d}", 200)
+        # 0 pages: the pool cannot give 73 users 200 each (GIVE-USER-SPACE 54B); the writer gets its
+        # pages when its writes raise its reservation.
+        assert fs.add_user(f"U{len(fs.get_users()):03d}", 0)
 
     low = fs.get_users()[8]
     fs.give_object_blocks(low.user_name, 3)

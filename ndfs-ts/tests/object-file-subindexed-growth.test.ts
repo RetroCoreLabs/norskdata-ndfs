@@ -58,6 +58,9 @@ describe('ObjectFile SubIndexed growth (past 512-page Indexed capacity)', () => 
       const totalFiles = userCount * filesPerUser;
 
       const fs1 = createBigFS('THIRTYK');
+      // SYSTEM holds half the pack; take it back so the pool can give these users their pages
+      // (GIVE-USER-SPACE refuses more than the pool, 54B, also when a write raises a reservation).
+      expect(fs1.updateUserQuota(0, fs1.getUser(0)!.pagesUsed)).toBe(true);
 
       for (let u = 0; u < userCount; u++) {
         const userName = `USER${u}`;

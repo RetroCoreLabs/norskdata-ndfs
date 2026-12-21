@@ -150,7 +150,7 @@ class TestNdfsFileSystemRename:
 class TestNdfsFileSystemUserManagement:
     def test_adds_a_user(self):
         ndfs = NdfsFileSystem(create_test_image())
-        assert ndfs.add_user("NEWUSER", 500) is True
+        assert ndfs.add_user("NEWUSER", 30) is True  # the hand-made image's pool is 38 (54B above it)
         users = ndfs.get_users()
         assert len(users) == 2
 
@@ -160,7 +160,7 @@ class TestNdfsFileSystemUserManagement:
 
     def test_removes_user_with_no_files(self):
         ndfs = NdfsFileSystem(create_test_image())
-        ndfs.add_user("TEMP", 100)
+        ndfs.add_user("TEMP", 30)  # the pool is 38 (54B above it)
         users = ndfs.get_users()
         temp_user = None
         for i in range(len(users)):
@@ -196,7 +196,7 @@ class TestNdfsFileSystemWritePersistence:
     def test_survives_export_and_reimport(self):
         ndfs1 = NdfsFileSystem(create_test_image(200))
         ndfs1.write_file("SYSTEM/PERSIST:DATA", b"persistent data")
-        ndfs1.add_user("USER2", 300)
+        ndfs1.add_user("USER2", 100)  # the pool is 188 (54B above it)
 
         exported = ndfs1.to_buffer()
         ndfs2 = NdfsFileSystem(exported)
@@ -338,7 +338,7 @@ class TestNdfsFileSystemGenerateReport:
 
     def test_report_names_the_volume_and_counts(self):
         ndfs = NdfsFileSystem(create_test_image())
-        ndfs.add_user("GUEST", 50)
+        ndfs.add_user("GUEST", 30)  # the pool is 38 (54B above it)
         ndfs.write_file("SYSTEM/REPORTME:DATA", b"x" * 10)
 
         report = ndfs.generate_report()

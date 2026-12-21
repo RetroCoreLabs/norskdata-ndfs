@@ -3,7 +3,7 @@ import { NdfsFileSystem } from '../src/ndfs-filesystem.js';
 import { ImageTemplate } from '../src/types.js';
 import { ENTRIES_PER_PAGE } from '../src/constants.js';
 
-function createFS(pages: number = 200): NdfsFileSystem {
+function createFS(pages: number = 4000): NdfsFileSystem {
   return NdfsFileSystem.createImage({
     template: ImageTemplate.Custom,
     customPages: pages,
@@ -81,7 +81,7 @@ describe('UserManagement', () => {
   it('add many users (up to limit)', () => {
     const fs = NdfsFileSystem.createImage({
       template: ImageTemplate.Custom,
-      customPages: 500,
+      customPages: 4000,
       directoryName: 'MANYUSERS',
     });
     // Add users up to some reasonable count
@@ -132,7 +132,7 @@ describe('UserManagement', () => {
     // caught.
     const fs1 = NdfsFileSystem.createImage({
       template: ImageTemplate.Custom,
-      customPages: 500,
+      customPages: 4000,
       directoryName: 'SPILLUSR',
     });
 

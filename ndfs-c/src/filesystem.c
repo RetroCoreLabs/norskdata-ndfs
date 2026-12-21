@@ -1310,6 +1310,31 @@ static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
 
     if (!ndfs_bp_is_valid(&mb->object_file_ptr)) return 0;
 
+    /* WOBJE takes WINDX's T (the index and sub-index pages taken) off field 23B (S3FS 056101B-056120B);
+     * the new data page is charged to the user instead (below). Count T before anything is taken:
+     * what SINTRAN does when field 23B would go below 0 here is not read, so that case is refused
+     * by name (returns 0) with nothing changed. */
+    {
+        uint32_t need = 0;
+        if (mb->object_file_ptr.type == NDFS_PTR_INDEXED && page_idx >= NDFS_MAX_OBJECT_FILE_PTRS)
+        {
+            need =
+                2; /* the new sub-index page and the new index page for this group (WINDX step 4, 5) */
+        }
+        else if (mb->object_file_ptr.type == NDFS_PTR_SUBINDEXED)
+        {
+            const uint8_t *sp = read_page(fs, mb->object_file_ptr.block_id);
+            ndfs_block_pointer_t sptr;
+            if (!sp)
+                return 0;
+            sptr = ndfs_bp_from_bytes(sp, (page_idx / NDFS_MAX_OBJECT_FILE_PTRS) * 4);
+            if (!ndfs_bp_is_valid(&sptr))
+                need = 1;
+        }
+        if (need > mb->unreserved_pages)
+            return 0;
+    }
+
     if (mb->object_file_ptr.type == NDFS_PTR_INDEXED && page_idx >= NDFS_MAX_OBJECT_FILE_PTRS) {
         /* One-time conversion: a plain Indexed object file caps out at 512
          * directory pages (16,384 files across all users combined -- 64
@@ -1330,6 +1355,7 @@ static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
 
         if (ndfs_bf_find_free_hint(&fs->bit_file, &sub_blk) != NDFS_OK) return 0;
         ndfs_bf_mark_used(&fs->bit_file, sub_blk);
+        mb->unreserved_pages--; /* WINDX's new sub-index page (T) */
         sub_page = write_page_ptr(fs, sub_blk);
         if (!sub_page) return 0;
         memset(sub_page, 0, NDFS_PAGE_SIZE);
@@ -1369,6 +1395,7 @@ static uint32_t ensure_object_dir_page(struct ndfs_filesystem *fs,
             /* Allocate a new inner index block and link it in the sub-index. */
             if (ndfs_bf_find_free_hint(&fs->bit_file, &blk) != NDFS_OK) return 0;
             ndfs_bf_mark_used(&fs->bit_file, blk);
+            mb->unreserved_pages--; /* WINDX's new index page (T) */
             dp = write_page_ptr(fs, blk);
             if (!dp) return 0;
             memset(dp, 0, NDFS_PAGE_SIZE);
@@ -1446,9 +1473,15 @@ static uint32_t ensure_user_dir_page(struct ndfs_filesystem *fs, uint32_t user_i
     if (ndfs_bp_is_valid(&ptr)) return ptr.block_id;
 
     /* Page not yet allocated -- grab a free block from the bitmap, zero it,
-     * and link it into the UserFile index block at this page's slot. */
+     * and link it into the UserFile index block at this page's slot.
+     * WUSER takes T + 1 off field 23B (S3FS 053444B-053524B): T = 0 here, the index page is there,
+     * and 1 for this new data page. What SINTRAN does when that would go below 0 is not read:
+     * refused by name (returns 0), nothing changed. */
+    if (mb->unreserved_pages < 1u)
+        return 0;
     if (ndfs_bf_find_free_hint(&fs->bit_file, &blk) != NDFS_OK) return 0;
     ndfs_bf_mark_used(&fs->bit_file, blk);
+    mb->unreserved_pages--;
     dp = write_page_ptr(fs, blk);
     if (!dp) return 0;
     memset(dp, 0, NDFS_PAGE_SIZE);
@@ -2031,26 +2064,15 @@ static void persist_master_block(struct ndfs_filesystem *fs)
 {
     uint8_t *page0;
 
-    /* Unreserved Pages is the pool for user quotas, not a free page count. SINTRAN keeps it as the
-     * pages a directory can hand out (capacity - 1 - bit file pages - 3: page 0, the user file's
-     * index block and data page, the object file's index block, and the object data page) minus the
-     * sum of what the users have reserved. Measured with SINTRAN M on 9 runs, see
-     * docs/NDFS-ALLOCATION-RULES.md section 7a. Setting it to the free page count made DIR show more
-     * unreserved pages than the directory has. */
-    {
-        uint32_t total = (uint32_t)(fs->size / NDFS_PAGE_SIZE);
-        uint32_t cap = fs->bit_file.alloc_ceiling ? fs->bit_file.alloc_ceiling : total;
-        uint32_t bmp = bit_file_disk_pages(&fs->master_block, total);
-        uint64_t sum = 0;
-        size_t u;
-        uint64_t avail;
-
-        for (u = 0; u < MAX_INTERNAL_USERS; u++) {
-            if (fs->user_valid[u]) sum += fs->users[u].pages_reserved;
-        }
-        avail = (uint64_t)cap > (uint64_t)bmp + 4u ? (uint64_t)cap - bmp - 4u : 0u;
-        fs->master_block.unreserved_pages = (uint32_t)(avail > sum ? avail - sum : 0u);
-    }
+    /* Unreserved Pages (directory field 23B) is SINTRAN's own counter and is written here as it is
+     * stored. It is never worked out again from a formula (Ronny's decision 2026-12-21,
+     * docs/NDFS-ALLOCATION-RULES.md section 7a). Each operation changes it in the steps SINTRAN's code
+     * makes (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/
+     * 141531-DIRST/README.md): ensure_user_dir_page (WUSER), ensure_object_dir_page (WOBJE/WINDX),
+     * ndfs_add_user and ndfs_update_user_quota (GIVE/TAKE-USER-SPACE), ndfs_remove_user (ALPOF).
+     * Earlier this recounted it as capacity - 1 - bit file pages - 3 minus the users' quotas, which
+     * threw away the count of a pack whose history differs (the lane-2 pack: formula 4993, SINTRAN
+     * 4986). */
 
     page0 = write_page_ptr(fs, 0);
     if (!page0) return;
@@ -2727,6 +2749,12 @@ static ndfs_error_t write_file_impl(ndfs_filesystem_t *fs,
             if (fs->strict_quota) return NDFS_ERR_QUOTA;   /* SINTRAN 75B (CUSED), row 45 */
             uint32_t free_on_disk = ndfs_bf_count_free(&fs->bit_file);
             if (free_on_disk < expansion) return NDFS_ERR_NO_SPACE;
+            /* Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages
+             * off the stored unreserved count and is refused when that holds fewer (54B, GIUSE
+             * 144662B-144707B). */
+            if (expansion > fs->master_block.unreserved_pages)
+                return NDFS_ERR_NO_SPACE;
+            fs->master_block.unreserved_pages -= expansion;
             user->pages_reserved += expansion;
         }
     }
@@ -2868,6 +2896,10 @@ ndfs_error_t ndfs_create_contiguous_file(ndfs_filesystem_t *fs,
             uint32_t expansion = pages - (avail > 0 ? (uint32_t)avail : 0);
             if (fs->strict_quota) return NDFS_ERR_QUOTA;   /* SINTRAN 75B (CUSED), row 45 */
             if (ndfs_bf_count_free(&fs->bit_file) < expansion) return NDFS_ERR_NO_SPACE;
+            /* GIVE-USER-SPACE for the host tool, as above (54B). */
+            if (expansion > fs->master_block.unreserved_pages)
+                return NDFS_ERR_NO_SPACE;
+            fs->master_block.unreserved_pages -= expansion;
             user->pages_reserved += expansion;
         }
     }
@@ -3118,6 +3150,27 @@ ndfs_error_t ndfs_add_user(ndfs_filesystem_t *fs,
     }
     if (slot < 0) return NDFS_ERR_NO_SLOTS;
 
+    /* CREATE-USER itself does not change field 23B (CRUSE has no write of it); the reserved pages are
+     * then given as GIVE-USER-SPACE does: refused with 54B when more than the pool (GIUSE
+     * 144662B-144707B). */
+    if (reserved_pages > fs->master_block.unreserved_pages)
+        return NDFS_ERR_NO_SPACE;
+
+    /* WUSER on a user whose user-file data page does not exist yet takes 1 page off field 23B; on an
+     * empty pool what SINTRAN does is not read, so refused by name before anything changes. */
+    {
+        const uint8_t *ip = ndfs_bp_is_valid(&fs->master_block.user_file_ptr)
+                                ? read_page(fs, fs->master_block.user_file_ptr.block_id)
+                                : NULL;
+        if (ip)
+        {
+            ndfs_block_pointer_t up =
+                ndfs_bp_from_bytes(ip, ((uint32_t)slot / NDFS_ENTRIES_PER_PAGE) * 4);
+            if (!ndfs_bp_is_valid(&up) && fs->master_block.unreserved_pages - reserved_pages < 1u)
+                return NDFS_ERR_OUT_OF_RANGE;
+        }
+    }
+
     ndfs_ue_init(&user);
     nlen = strlen(name);
     if (nlen > NDFS_NAME_MAX) nlen = NDFS_NAME_MAX;
@@ -3140,6 +3193,7 @@ ndfs_error_t ndfs_add_user(ndfs_filesystem_t *fs,
      * like create_new_file()/update_file_data() do after
      * ensure_object_dir_page(). */
     ensure_user_dir_page(fs, (uint32_t)slot);
+    fs->master_block.unreserved_pages -= reserved_pages; /* GIVE-USER-SPACE */
     write_user_page(fs, (uint32_t)slot);
     write_bit_file(fs);
 
@@ -3156,9 +3210,12 @@ ndfs_error_t ndfs_remove_user(ndfs_filesystem_t *fs, uint8_t index)
     slot = find_user_by_index(fs, index);
     if (slot < 0) return NDFS_ERR_NOT_FOUND;
 
-    /* Check if user has files */
+    /* Check if user has files. Refused: what DELETE-USER does with a user's files is not read in
+     * SINTRAN's code (only ALPOF giving the reserved pages back is), so the library does not do it. */
     if (objects_for_user_by_index(fs, index) > 0) return NDFS_ERR_HAS_FILES;
 
+    /* ALPOF (S3FS 144503B-144516B) adds the user's reserved pages back to field 23B. */
+    fs->master_block.unreserved_pages += fs->users[slot].pages_reserved;
     fs->user_valid[slot] = false;
     fs->user_count--;
 
@@ -3196,6 +3253,11 @@ ndfs_error_t ndfs_update_user_quota(ndfs_filesystem_t *fs,
         return NDFS_ERR_QUOTA;
     }
 
+    /* GIVE-USER-SPACE takes n off field 23B, TAKE-USER-SPACE adds n. */
+    if (new_pages > fs->users[slot].pages_reserved)
+        fs->master_block.unreserved_pages -= new_pages - fs->users[slot].pages_reserved;
+    else
+        fs->master_block.unreserved_pages += fs->users[slot].pages_reserved - new_pages;
     fs->users[slot].pages_reserved = new_pages;
 
     /* The quota is taken from the Unreserved Pages pool, so the master block changes too. */

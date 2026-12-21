@@ -366,6 +366,12 @@ class NdfsFileSystem:
                         f"Insufficient disk space: need {expansion} pages, "
                         f"only {free_on_disk} available"
                     )
+                # Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
+                # stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
+                if expansion > self._master_block.unreserved_pages:
+                    raise IOError(f"GIVE-USER-SPACE refused (54B): need {expansion} pages, "
+                                  f"only {self._master_block.unreserved_pages} unreserved")
+                self._master_block.unreserved_pages -= expansion
                 user.pages_reserved += expansion
 
         if existing is not None:
@@ -457,6 +463,15 @@ class NdfsFileSystem:
         idx = self._user_file.get_next_available_index()
         if idx < 0:
             return False  # no slots
+        # CREATE-USER itself does not change field 23B; the reserved pages are then given as
+        # GIVE-USER-SPACE does: refused (error 54B) when more than the pool (GIUSE 144662B-144707B).
+        if reserved_pages > self._master_block.unreserved_pages:
+            return False
+        # WUSER on a user whose user-file data page does not exist yet takes 1 off field 23B; on an
+        # empty pool what SINTRAN does is not read, so stop by name before anything changes.
+        if (self._user_dir_page_missing(idx)
+                and self._master_block.unreserved_pages - reserved_pages < 1):
+            raise NotImplementedError("what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)")
 
         user = UserEntry()
         user.set_name(name)
@@ -469,6 +484,7 @@ class NdfsFileSystem:
         # below silently no-ops for user_index >= ENTRIES_PER_PAGE, leaving
         # the new user in memory only (it vanishes on the next remount).
         self._ensure_user_dir_page(user.user_index)
+        self._master_block.unreserved_pages -= reserved_pages  # GIVE-USER-SPACE
         # Add-user touches only the UserFile page holding this new user.
         self._write_user_page(user.user_index)
         # _ensure_user_dir_page may have allocated a fresh bitmap page;
@@ -483,10 +499,16 @@ class NdfsFileSystem:
 
         files = self._object_file.get_user_objects(index)
         if len(files) > 0:
+            # Refused: what DELETE-USER does with a user's files is not read in SINTRAN's code (only
+            # ALPOF giving the reserved pages back is), so the library does not do it.
             return False  # user has files
 
+        user = self._user_file.get_user(index)
+        reserved = user.pages_reserved if user is not None else 0
         ok = self._user_file.remove_user(index)
         if ok:
+            # ALPOF (S3FS 144503B-144516B) adds the user's reserved pages back to field 23B.
+            self._master_block.unreserved_pages += reserved
             # Removed user's UserFile page (slot zeroed by rebuild), and its quota goes back to the
             # Unreserved Pages pool in the master block.
             self._write_user_page(index)
@@ -505,8 +527,11 @@ class NdfsFileSystem:
                     return False
             elif new_pages < user.pages_used:
                 return False
+        old_pages = user.pages_reserved if user is not None else 0
         ok = self._user_file.update_user_quota(index, new_pages)
         if ok:
+            # GIVE-USER-SPACE takes n off field 23B, TAKE-USER-SPACE adds n.
+            self._master_block.unreserved_pages -= new_pages - old_pages
             self._write_user_page(index)
             # The quota is taken from the Unreserved Pages pool, so the master block changes too.
             self._persist_master_block()
@@ -1917,6 +1942,19 @@ class NdfsFileSystem:
             owner_user = ((page_idx // PAGES_PER_INDEX_BLOCK) * USERS_PER_INDEX_BLOCK
                           + (page_idx % PAGES_PER_INDEX_BLOCK) // PAGES_PER_OBJECT_BLOCK)
 
+        # WOBJE takes WINDX's T (the index and sub-index pages taken) off field 23B (S3FS
+        # 056101B-056120B); the new data page is charged to the user instead. Count T first: below 0
+        # is not read, so stop by name with nothing changed.
+        need = 0
+        if mb.object_file_pointer.type == PointerType.Indexed and page_idx >= MAX_OBJECT_FILE_POINTERS:
+            need = 2  # the new sub-index page and the new index page (WINDX steps 4 and 5)
+        elif mb.object_file_pointer.type == PointerType.SubIndexed:
+            sp = self._read_page(mb.object_file_pointer.block_id)
+            if not BlockPointer.from_bytes(sp, (page_idx // MAX_OBJECT_FILE_POINTERS) * 4).is_valid():
+                need = 1
+        if need > mb.unreserved_pages:
+            raise NotImplementedError("what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)")
+
         def alloc_page(charge: bool = False) -> int:
             blk = self._bit_file.find_free_hint()
             if blk < 0:
@@ -1928,6 +1966,8 @@ class NdfsFileSystem:
                 owner = self._user_file.get_user(owner_user)
                 if owner is not None:
                     owner.pages_used += 1
+            else:
+                mb.unreserved_pages -= 1  # an index or sub-index page: WINDX's T
             return blk
 
         if mb.object_file_pointer.type == PointerType.Indexed and page_idx >= MAX_OBJECT_FILE_POINTERS:
@@ -1978,6 +2018,17 @@ class NdfsFileSystem:
             BlockPointer(blk, PointerType.Contiguous).to_bytes(inner_page, inner_idx * 4)
             self._write_page(sub_ptr.block_id, inner_page)
 
+    def _user_dir_page_missing(self, user_index: int) -> bool:
+        """True when the user-file data page that would hold *user_index* is not there yet."""
+        mb = self._master_block
+        if mb.user_file_pointer is None or not mb.user_file_pointer.is_valid():
+            return False
+        page_idx = user_index // ENTRIES_PER_PAGE
+        if page_idx >= MAX_USER_FILE_POINTERS:
+            return False
+        index_page = self._read_page(mb.user_file_pointer.block_id)
+        return not BlockPointer.from_bytes(index_page, page_idx * 4).is_valid()
+
     def _ensure_user_dir_page(self, user_index: int) -> None:
         """Ensure the UserFile data page holding *user_index* exists,
         allocating and linking it on demand.
@@ -2000,10 +2051,15 @@ class NdfsFileSystem:
         if ptr.is_valid():
             return
 
+        # WUSER takes T + 1 off field 23B (S3FS 053444B-053524B): T = 0, the index page is there, and 1
+        # for this new data page. Below 0 is not read: stop by name.
+        if mb.unreserved_pages < 1:
+            raise NotImplementedError("what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)")
         blk = self._bit_file.find_free_hint()
         if blk < 0:
             raise IOError("No free blocks for user directory page")
         self._bit_file.mark_block_used(blk)
+        mb.unreserved_pages -= 1
         self._write_page(blk, bytearray(NDFS_PAGE_SIZE))
         BlockPointer(blk, PointerType.Contiguous).to_bytes(index_page, page_idx * 4)
         self._write_page(mb.user_file_pointer.block_id, index_page)
@@ -2175,6 +2231,12 @@ class NdfsFileSystem:
                     f"Insufficient disk space: need {expansion} more pages for the quota, "
                     f"only {free_on_disk} available"
                 )
+            # Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
+            # stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
+            if expansion > self._master_block.unreserved_pages:
+                raise IOError(f"GIVE-USER-SPACE refused (54B): need {expansion} pages, "
+                              f"only {self._master_block.unreserved_pages} unreserved")
+            self._master_block.unreserved_pages -= expansion
             user.pages_reserved += expansion
 
         obj_index = self._allocate_user_object_slot(user)
@@ -2405,13 +2467,9 @@ class NdfsFileSystem:
             self._write_page(mb.bit_file_pointer.block_id + i, pages[i])
 
     def _persist_master_block(self) -> None:
-        """Refresh the master block's cached "Unreserved Pages" field (page 0,
-        offset MASTER_BLOCK_OFFSET+0x1C) from the live bitmap and write it
-        back to disk.
+        """Write the master block (page 0, offset MASTER_BLOCK_OFFSET) back to disk, with the
+        "Unreserved Pages" field (offset 0x1C) as the operations have changed it.
 
-        Real SINTRAN reads this cached count to report free disk space
-        without rescanning the bitmap, so it must be kept in sync with the
-        actual bitmap state after every allocation-affecting mutation.
         Callers must invoke this after `_write_bit_file()` succeeds (i.e.
         after the bitmap mutation that changed free-page count), never on
         error/early-return paths.
@@ -2421,18 +2479,14 @@ class NdfsFileSystem:
         touch the separate Extended Info Block checksum at offset 0x07D0,
         so that unrelated structure is left byte-identical.
         """
-        # Unreserved Pages is the pool for user quotas, not a free page count. SINTRAN keeps it as the
-        # pages a directory can hand out (capacity - 1 - bit file pages - 3: page 0, the user file's
-        # index block and data page, the object file's index block, and the object data page) minus
-        # the sum of what the users have reserved. Measured with SINTRAN M on 9 runs, see
-        # docs/NDFS-ALLOCATION-RULES.md section 7a. Setting it to the free page count made DIR show
-        # more unreserved pages than the directory has.
-        total = self._bit_file.total_pages
-        cap = self._bit_file.alloc_ceiling or total
-        bitmap_pages = self._bit_file_disk_pages(self._master_block, total)
-        avail = max(0, cap - bitmap_pages - 4)
-        reserved = sum(u.pages_reserved for u in self._user_file.get_users())
-        self._master_block.unreserved_pages = max(0, avail - reserved)
+        # Unreserved Pages (directory field 23B) is SINTRAN's own counter and is written as it is
+        # stored, never worked out again from a formula (Ronny's decision 2026-12-21,
+        # docs/NDFS-ALLOCATION-RULES.md section 7a). Each operation changes it in SINTRAN's steps
+        # (NDInsight .../141531-DIRST/README.md): _ensure_user_dir_page (WUSER),
+        # _ensure_object_dir_page (WOBJE/WINDX), add_user and update_user_quota (GIVE/TAKE-USER-SPACE),
+        # remove_user (ALPOF). Earlier this recounted it as capacity - 1 - bit file pages - 3 minus the
+        # users' quotas, which threw away the count of a pack whose history differs (the lane-2 pack:
+        # formula 4993, SINTRAN 4986).
         page0 = bytearray(self._read_page(0))
         self._master_block.write_to_bytes(page0)
         self._write_page(0, page0)

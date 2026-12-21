@@ -104,7 +104,7 @@ def test_block_one_is_at_page_2048():
 def test_user_eight_block_one_is_at_page_2112():
     fs = _make_fs(pages=20000)
     for i in range(1, 9):
-        fs.add_user(f"USR{i}", 2000)
+        fs.add_user(f"USR{i}", 2000 if i == 8 else 0)  # only USR8 writes; the pool cannot give all 2000 (54B)
     assert fs.get_user(8).user_name == "USR8"
     fs.give_object_blocks("USR8", 1)
     for i in range(FILES_PER_OBJECT_BLOCK + 1):
@@ -116,7 +116,7 @@ def test_user_eight_block_one_is_at_page_2112():
 def test_highest_user_block_one_is_at_page_4088():
     fs = _make_fs(pages=30000)
     for i in range(1, 256):
-        fs.add_user(f"U{i}", 600)
+        fs.add_user(f"U{i}", 600 if i == 255 else 0)  # only U255 writes; the pool cannot give all 600 (54B)
     assert fs.get_user(255).user_name == "U255"
     fs.give_object_blocks("U255", 1)
     for i in range(FILES_PER_OBJECT_BLOCK + 1):

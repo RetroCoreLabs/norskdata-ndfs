@@ -195,23 +195,60 @@ operations or at `RELEASE-DIRECTORY`), so reading it directly after one command 
 
 ## 7a. Unreserved Pages (master block offset 0x1C)
 
-Unreserved Pages is the pool for user quotas. It is not a count of free pages. MEASURED on 9 runs with SINTRAN M:
+**Decision (Ronny, 2026-12-21): the libraries keep the count SINTRAN stored and change it only in the steps SINTRAN's
+code makes. They never work it out again from a formula.** A recount threw away the history of a pack: on the lane-2
+pack (SINTRAN III VSX/500 L) the formula gives 4993 and SINTRAN prints 4986.
 
- - After `CREATE-DIRECTORY` and one file, `unreserved = capacity - 1 - bit file pages - 3 - (sum of the reserved pages of all users)`.
-   The 3 are the user file's index block and data page and the object file's index block. Example: DISC-75MB, SYSTEM given
-   500 pages: 36945 - 1 - 3 - 3 - 500 = 36438 (read 36438).
- - Before the first file exists the object data page is not made yet and the value is one higher (31939 with 5000 pages
-   given, 31938 after the first file). The libraries make that page when the image is made, so they use the second form.
- - A second user (ALPHA) given 2000 pages took exactly 2000 from the pool (36938 - 5000 - 2000 = 29938 read), also with
-   its own object page made.
- - Files, index blocks and deleting do not change it. `GIVE-USER-SPACE`, `CREATE-USER` with a quota and removing a user do.
+Unreserved Pages is SINTRAN's directory field 23B: the pool that user quotas are given from. It is not a count of free
+pages. The steps, read in SINTRAN L's code (NDInsight
+`tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md` and
+`052501-WINDX/README.md`):
 
-The libraries wrote the free page count of the whole device here after every write. That made SINTRAN's `DIR` show
-"37605 PAGES UNRESERVED" for a directory of 36945 pages, and it lets `GIVE-USER-SPACE` overbook the disk. All five
-libraries now keep the value above and write it again when a user is added, removed or gets a new quota
-(`test_unreserved_pages_is_the_quota_pool`, `TestMasterBlockUnreservedPagesSync`, `master block unreserved pages: ...`,
-`UnreservedPages_IsTheQuotaPool_...`). Still UNKNOWN: what SINTRAN does when the sum of the quotas is more than the pool.
-The libraries stop at 0.
+| Operation | Change to the count | Where in SINTRAN |
+|---|---|---|
+| `CREATE-DIRECTORY` | set to the size, minus 1 for page 0, minus 1 for each bit-file page | CRDIR 137153B-137352B |
+| a user entry that needs a new user-file data page | minus (T + 1): T index pages taken, plus the data page | WUSER 053444B-053524B |
+| an object entry that needs new object-file index pages | minus T (the index and sub-index pages WINDX took) | WOBJE 056101B-056120B |
+| a new object-file data page | no change: charged to the user's pages used | WOBJE 056033B-056053B (CUSED) |
+| `CREATE-USER` | no change | CRUSE has no write of field 23B |
+| `GIVE-USER-SPACE n` | minus n; error 54B when it would go below 0 | GIUSE 144662B-144707B |
+| `TAKE-USER-SPACE n` | plus n; error 55B when the new reserved count is below the pages used | TAUSE 145233B-145327B |
+| `DELETE-USER` | plus the user's reserved pages | ALPOF 144503B-144516B |
+| writing, extending and deleting files | no change | - |
+
+Checked on lane 2 (nd-lang `tools/image/lane2-commands/DST4.cmds`, `DIRECTORY-STATISTICS` after each step):
+`CREATE-USER` 4986 -> 4986, `GIVE-USER-SPACE` 10 -> 4976, `TAKE-USER-SPACE` 5 -> 4981, `DELETE-USER` -> 4986. The object
+file turning sub-indexed took 2 (a new sub-index page and a new index page, OBG7). The same steps explain the earlier
+SINTRAN M runs: before the first file the value was one higher (31939, then 31938), because the first object entry made
+the object file's index page (T = 1).
+
+How the libraries do each step (C `ndfs-c/src/filesystem.c`, Python `ndfs-py/src/ndfs/filesystem.py`, TypeScript
+`ndfs-ts/src/ndfs-filesystem.ts`):
+
+- Making an image: the `CREATE-DIRECTORY` value, then minus 2 for the user file's index page and first data page, minus 1
+  for the object file's index page, then the users' quotas given. That is the same number the images had before (9 runs
+  on SINTRAN M).
+- Adding a user with pages is `CREATE-USER` then `GIVE-USER-SPACE`: refused (54B) when the pool holds fewer.
+- A write past a user's reservation (not strict) raises the reservation as a `GIVE-USER-SPACE` for the host tool: the
+  pages come off the count, and it is refused (54B) when the count holds fewer. This is not a SINTRAN operation; SINTRAN
+  refuses such a write with 75B (strict mode).
+- Opening an image reads the stored word; writing the master block writes it back as it is.
+
+Cases SINTRAN's code has not been read for. The libraries stop on them by name instead of guessing:
+
+- WUSER giving a page back (it adds 1 after RLPAG; when that path runs is not read). The libraries never give a
+  user-file page back.
+- `DELETE-USER` of a user that still has files. The libraries refuse it (`NDFS_ERR_HAS_FILES`, `False`).
+- A new user-file page or object-file index page when the count would go below 0: C `NDFS_ERR_OUT_OF_RANGE`, Python
+  `NotImplementedError`, TypeScript an `Error` that says "not read".
+
+Tests: `test_unreserved_*` in `ndfs-c/tests/test_write_comprehensive.c`, `TestStoredUnreservedCount` in
+`ndfs-py/tests/test_write_persistence.py`, `Stored unreserved count` in `ndfs-ts/tests/write-persistence.test.ts`. Each
+patches the stored word to a value no formula gives, then runs the DST4 steps and the page cases above.
+
+Before this decision the libraries wrote `capacity - bit file pages - 4 - (sum of the quotas)` after every write. Before
+that they wrote the free page count of the whole device, which made SINTRAN's `DIR` show "37605 PAGES UNRESERVED" for a
+directory of 36945 pages.
 
 ## 8. Users and object entries
 

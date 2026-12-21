@@ -307,7 +307,10 @@ ndfs_error_t ndfs_create_image(ndfs_filesystem_t **out_fs,
 
     /* Pages left for the user quota: capacity - page 0 - the bit file - the user file (index
      * block + data page) - the object file index block. Measured: Unreserved Pages in the
-     * master block is exactly this minus the sum of the user quotas (9 runs). */
+     * master block is exactly this minus the sum of the user quotas (9 runs).
+     * These are SINTRAN's steps, written once when the image is made (docs/NDFS-ALLOCATION-RULES.md 7a):
+     * CREATE-DIRECTORY (size - page 0 - bit-file pages), WUSER (T + 1 = 2), WOBJE (T = 1), then
+     * GIVE-USER-SPACE of the quota. After that the stored count is only changed step by step. */
     if (cap < 40u + bitmap_pages) return NDFS_ERR_TOO_SMALL;
     avail = cap - 1u - bitmap_pages - 2u - 1u;
     quota = cap > 1000 ? cap / 2u : (avail < 500u ? avail : 500u);

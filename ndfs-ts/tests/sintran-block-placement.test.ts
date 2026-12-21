@@ -100,7 +100,8 @@ describe('SINTRAN block placement - where blocks go', () => {
 
   it('puts block 1 of user 8 at page 2112', () => {
     const fs = makeFs(20000);
-    for (let i = 1; i <= 8; i++) fs.addUser(`USR${i}`, 2000);
+    // Only USR8 writes; the pool cannot give every user 2000 (GIVE-USER-SPACE 54B).
+    for (let i = 1; i <= 8; i++) fs.addUser(`USR${i}`, i === 8 ? 2000 : 0);
     expect(fs.getUser(8)!.userName).toBe('USR8');
     fs.giveObjectBlocks('USR8', 1);
     for (let i = 0; i <= FILES; i++) put(fs, i, 'USR8', 'G');
@@ -110,7 +111,8 @@ describe('SINTRAN block placement - where blocks go', () => {
 
   it('puts block 1 of user 255 at page 4088', () => {
     const fs = makeFs(30000);
-    for (let i = 1; i < 256; i++) fs.addUser(`U${i}`, 600);
+    // Only U255 writes; the pool cannot give every user 600 (GIVE-USER-SPACE 54B).
+    for (let i = 1; i < 256; i++) fs.addUser(`U${i}`, i === 255 ? 600 : 0);
     expect(fs.getUser(255)!.userName).toBe('U255');
     fs.giveObjectBlocks('U255', 1);
     for (let i = 0; i <= FILES; i++) put(fs, i, 'U255', 'H');

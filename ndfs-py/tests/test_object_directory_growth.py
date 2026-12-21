@@ -89,6 +89,9 @@ class TestThirtyThousandFilesAcrossOneHundredTwentyUsers:
         # sub-index/user-file pages. Oversize generously to avoid running
         # out of space mid-test.
         ndfs = _make_fs(pages=100000)
+        # SYSTEM holds half the pack; take it back so the pool can give the users their pages
+        # (GIVE-USER-SPACE refuses more than the pool, 54B, also when a write raises a reservation).
+        assert ndfs.update_user_quota(0, ndfs.get_user(0).pages_used)
 
         for u in range(user_count):
             name = f"USER{u:03d}"

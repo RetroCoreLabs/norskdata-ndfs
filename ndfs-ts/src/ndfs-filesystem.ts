@@ -357,6 +357,12 @@ export class NdfsFileSystem {
         if (freeOnDisk < expansion) {
           throw new Error(`Insufficient disk space: need ${expansion} pages, only ${freeOnDisk} available`);
         }
+        // Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
+        // stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
+        if (expansion > this.masterBlock.unreservedPages) {
+          throw new Error(`GIVE-USER-SPACE refused (54B): need ${expansion} pages, only ${this.masterBlock.unreservedPages} unreserved`);
+        }
+        this.masterBlock.unreservedPages -= expansion;
         user.pagesReserved += expansion;
       }
     }
@@ -445,6 +451,17 @@ export class NdfsFileSystem {
     if (this.userFile.findUser(name)) return false; // already exists
     const idx = this.userFile.getNextAvailableIndex();
     if (idx < 0) return false; // no slots
+    // CREATE-USER itself does not change field 23B; the reserved pages are then given as
+    // GIVE-USER-SPACE does: refused (error 54B) when more than the pool (GIUSE 144662B-144707B).
+    if (reservedPages > this.masterBlock.unreservedPages) return false;
+    // WUSER on a user whose user-file data page does not exist yet takes 1 off field 23B; on an empty
+    // pool what SINTRAN does is not read, so stop by name before anything changes.
+    if (this.userDirPageMissing(idx) && this.masterBlock.unreservedPages - reservedPages < 1) {
+      throw new Error(
+        'what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an ' +
+        'index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)',
+      );
+    }
 
     const user = new UserEntry();
     user.setName(name);
@@ -457,6 +474,7 @@ export class NdfsFileSystem {
     // silently no-ops when the page pointer is invalid, so the user would
     // exist only in memory and vanish on the next mount.
     this.ensureUserDirPage(user.userIndex);
+    this.masterBlock.unreservedPages -= reservedPages; // GIVE-USER-SPACE
     // Add-user touches only the UserFile page holding this new user.
     this.writeUserPage(user.userIndex);
     // Flush the bitmap (and the master block's cached free-page count) in
@@ -470,9 +488,15 @@ export class NdfsFileSystem {
     this.ensureWritable();
 
     const files = this.objectFile.getUserObjects(index);
+    // Refused: what DELETE-USER does with a user's files is not read in SINTRAN's code (only ALPOF
+    // giving the reserved pages back is), so the library does not do it.
     if (files.length > 0) return false; // user has files
 
+    const gone = this.userFile.getUser(index);
+    const reserved = gone ? gone.pagesReserved : 0;
     const ok = this.userFile.removeUser(index);
+    // ALPOF (S3FS 144503B-144516B) adds the user's reserved pages back to field 23B.
+    if (ok) this.masterBlock.unreservedPages += reserved;
     // Removed user's UserFile page (slot zeroed by rebuild); its quota goes back to the Unreserved
     // Pages pool in the master block.
     if (ok) {
@@ -496,8 +520,11 @@ export class NdfsFileSystem {
         return false;
       }
     }
+    const oldPages = user ? user.pagesReserved : 0;
     const ok = this.userFile.updateUserQuota(index, newPages);
     if (ok) {
+      // GIVE-USER-SPACE takes n off field 23B, TAKE-USER-SPACE adds n.
+      this.masterBlock.unreservedPages -= newPages - oldPages;
       this.writeUserPage(index);
       // The quota is taken from the Unreserved Pages pool, so the master block changes too.
       this.persistMasterBlock();
@@ -1757,6 +1784,23 @@ export class NdfsFileSystem {
     if (!mb.objectFilePointer || !mb.objectFilePointer.isValid()) return;
     const pageIdx = Math.floor(objectIndex / ENTRIES_PER_PAGE);
 
+    // WOBJE takes WINDX's T (the index and sub-index pages taken) off field 23B (S3FS 056101B-056120B);
+    // the new data page is charged to the user instead. Count T first: below 0 is not read, so stop by
+    // name with nothing changed.
+    let need = 0;
+    if (mb.objectFilePointer.type === PointerType.Indexed && pageIdx >= MAX_OBJECT_FILE_POINTERS) {
+      need = 2; // the new sub-index page and the new index page (WINDX steps 4 and 5)
+    } else if (mb.objectFilePointer.type === PointerType.SubIndexed) {
+      const sp = this.readPage(mb.objectFilePointer.blockId);
+      if (!BlockPointer.fromBytes(sp, Math.floor(pageIdx / MAX_OBJECT_FILE_POINTERS) * 4).isValid()) need = 1;
+    }
+    if (need > mb.unreservedPages) {
+      throw new Error(
+        'what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an ' +
+        'index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)',
+      );
+    }
+
     if (mb.objectFilePointer.type === PointerType.Indexed && pageIdx < MAX_OBJECT_FILE_POINTERS) {
       // Fits in the existing single-level index -- original behavior, unchanged.
       this.ensureObjectDirPageInGroup(mb.objectFilePointer.blockId, pageIdx, pageIdx, ownerUser);
@@ -1775,6 +1819,7 @@ export class NdfsFileSystem {
       const subIndexBlock = this.bitFile.findFreeHint();
       if (subIndexBlock < 0) throw new Error('No free block for object-file sub-index conversion');
       this.bitFile.markBlockUsed(subIndexBlock);
+      mb.unreservedPages -= 1; // WINDX's new sub-index page (T)
 
       const subIndexBuffer = new Uint8Array(NDFS_PAGE_SIZE);
       // An index page linked into the sub-index page is an INDEXED pointer (040000B), as SINTRAN's WINDX writes it
@@ -1795,6 +1840,7 @@ export class NdfsFileSystem {
       const ib = this.bitFile.findFreeHint();
       if (ib < 0) throw new Error('No free block for object-file group index page');
       this.bitFile.markBlockUsed(ib);
+      mb.unreservedPages -= 1; // WINDX's new index page (T)
       this.writePage(ib, new Uint8Array(NDFS_PAGE_SIZE));
       new BlockPointer(ib, PointerType.Indexed).toBytes(subPage, subIdx * 4); // row 31, as above
       this.writePage(mb.objectFilePointer.blockId, subPage);
@@ -1843,6 +1889,16 @@ export class NdfsFileSystem {
    * block, per docs\NDFS-FORMAT.md's "User File | Indexed (01)" table), so
    * there is no SubIndexed case to handle here.
    */
+  /** True when the user-file data page that would hold `userIndex` is not there yet. */
+  private userDirPageMissing(userIndex: number): boolean {
+    const mb = this.masterBlock;
+    if (!mb.userFilePointer || !mb.userFilePointer.isValid()) return false;
+    const pageIdx = Math.floor(userIndex / ENTRIES_PER_PAGE);
+    if (pageIdx >= MAX_USER_FILE_POINTERS) return false;
+    const indexPage = this.readPage(mb.userFilePointer.blockId);
+    return !BlockPointer.fromBytes(indexPage, pageIdx * 4).isValid();
+  }
+
   private ensureUserDirPage(userIndex: number): void {
     const mb = this.masterBlock;
     if (!mb.userFilePointer || !mb.userFilePointer.isValid()) return;
@@ -1853,9 +1909,18 @@ export class NdfsFileSystem {
     const ptr = BlockPointer.fromBytes(indexPage, pageIdx * 4);
     if (ptr.isValid()) return; // page already allocated on disk
 
+    // WUSER takes T + 1 off field 23B (S3FS 053444B-053524B): T = 0, the index page is there, and 1 for
+    // this new data page. Below 0 is not read: stop by name.
+    if (mb.unreservedPages < 1) {
+      throw new Error(
+        'what SINTRAN does when the unreserved count (directory field 23B) would go below 0 while taking an ' +
+        'index or user-file page is not read in its code (NDInsight .../141531-DIRST/README.md, WUSER and WOBJE)',
+      );
+    }
     const blk = this.bitFile.findFreeHint();
     if (blk < 0) throw new Error('No free blocks for user directory page');
     this.bitFile.markBlockUsed(blk);
+    mb.unreservedPages -= 1;
     this.writePage(blk, new Uint8Array(NDFS_PAGE_SIZE));
     new BlockPointer(blk, PointerType.Contiguous).toBytes(indexPage, pageIdx * 4);
     this.writePage(mb.userFilePointer.blockId, indexPage);
@@ -2010,6 +2075,12 @@ export class NdfsFileSystem {
             `only ${freeOnDisk} available`,
         );
       }
+      // Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
+      // stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
+      if (expansion > this.masterBlock.unreservedPages) {
+        throw new Error(`GIVE-USER-SPACE refused (54B): need ${expansion} pages, only ${this.masterBlock.unreservedPages} unreserved`);
+      }
+      this.masterBlock.unreservedPages -= expansion;
       user.pagesReserved += expansion;
     }
 
@@ -2318,27 +2389,21 @@ export class NdfsFileSystem {
   }
 
   /**
-   * Rewrite only the 32-byte master block region of page 0 with the current
-   * free-page count from the live bit file. Must NOT disturb the adjacent
+   * Rewrite only the 32-byte master block region of page 0, with the Unreserved
+   * Pages count as the operations have changed it. Must NOT disturb the adjacent
    * Extended Info Block (page 0 offset 0x07D0) or its checksum -- RetroCore
    * (the golden reference) never rewrites that checksum, and
    * MasterBlock.writeToBytes() only clears/writes its own 32-byte region
    * starting at MASTER_BLOCK_OFFSET (0x07E0), so this is safe.
    */
   private persistMasterBlock(): void {
-    // Unreserved Pages is the pool for user quotas, not a free page count. SINTRAN keeps it as the
-    // pages a directory can hand out (capacity - 1 - bit file pages - 3: page 0, the user file's index
-    // block and data page, the object file's index block, and the object data page) minus the sum of
-    // what the users have reserved. Measured with SINTRAN M on 9 runs, see
-    // docs/NDFS-ALLOCATION-RULES.md section 7a. Setting it to the free page count made DIR show more
-    // unreserved pages than the directory has.
-    const total = this.bitFile.totalPages;
-    const cap = this.bitFile.allocCeiling || total;
-    const bitmapPages = NdfsFileSystem.bitFileDiskPages(this.masterBlock, total);
-    const avail = Math.max(0, cap - bitmapPages - 4);
-    let reserved = 0;
-    for (const u of this.userFile.getUsers()) reserved += u.pagesReserved;
-    this.masterBlock.unreservedPages = Math.max(0, avail - reserved);
+    // Unreserved Pages (directory field 23B) is SINTRAN's own counter and is written as it is stored,
+    // never worked out again from a formula (Ronny's decision 2026-12-21, docs/NDFS-ALLOCATION-RULES.md
+    // section 7a). Each operation changes it in SINTRAN's steps (NDInsight .../141531-DIRST/README.md):
+    // ensureUserDirPage (WUSER), ensureObjectDirPage (WOBJE/WINDX), addUser and updateUserQuota
+    // (GIVE/TAKE-USER-SPACE), removeUser (ALPOF). Earlier this recounted it as capacity - 1 - bit file
+    // pages - 3 minus the users' quotas, which threw away the count of a pack whose history differs
+    // (the lane-2 pack: formula 4993, SINTRAN 4986).
     const page0 = this.readPage(0);
     this.masterBlock.writeToBytes(page0);
     this.writePage(0, page0);
