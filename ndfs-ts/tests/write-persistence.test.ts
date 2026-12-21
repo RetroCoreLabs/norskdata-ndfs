@@ -81,10 +81,12 @@ describe('WritePersistence', () => {
 
   it('modify user quota, re-mount, verify', () => {
     const fs1 = createFS();
-    fs1.updateUserQuota(0, 9999);
+    // The whole unreserved pool: SINTRAN refuses more (GIVE-USER-SPACE error 54B).
+    const quota = fs1.getUser(0)!.pagesReserved + fs1.getMasterBlock().unreservedPages;
+    expect(fs1.updateUserQuota(0, quota)).toBe(true);
 
     const fs2 = new NdfsFileSystem(fs1.toBuffer());
-    expect(fs2.getUser(0)!.pagesReserved).toBe(9999);
+    expect(fs2.getUser(0)!.pagesReserved).toBe(quota);
   });
 
   it('new files get a self-referential version chain and [user|slot] index', () => {

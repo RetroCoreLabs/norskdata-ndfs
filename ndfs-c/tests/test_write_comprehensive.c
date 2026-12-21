@@ -444,12 +444,24 @@ static int test_update_quota(void)
     ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_FLOPPY_360KB, "QUOTA");
     ndfs_user_entry_t *users = NULL;
     size_t count = 0;
+    uint32_t quota;
 
     TEST_ASSERT_NOT_NULL(fs);
 
-    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, 999));
+    /* The new quota is the old one plus the whole unreserved pool: SINTRAN refuses more than the pool
+     * holds (GIVE-USER-SPACE error 54B, test_give_and_take_user_space_refusals), so a fixed 999 does
+     * not fit every image. */
+    {
+        const ndfs_master_block_t *mb = NULL;
+        TEST_ASSERT_OK(ndfs_get_users(fs, &users, &count));
+        TEST_ASSERT_OK(ndfs_get_master_block(fs, &mb));
+        quota = users[0].pages_reserved + mb->unreserved_pages;
+        ndfs_free_users(users);
+        users = NULL;
+    }
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, quota));
     TEST_ASSERT_OK(ndfs_get_users(fs, &users, &count));
-    TEST_ASSERT_EQUAL(999, users[0].pages_reserved);
+    TEST_ASSERT_EQUAL(quota, users[0].pages_reserved);
     ndfs_free_users(users);
 
     ndfs_close(fs);
@@ -1573,6 +1585,53 @@ static int test_object_dir_delete_recreate_in_second_group(void)
     return 0;
 }
 
+/* ---- GIVE-USER-SPACE and TAKE-USER-SPACE refuse as SINTRAN does ----
+ *
+ * NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md:
+ * GIVE-USER-SPACE takes n off the unreserved count and gives error 54B when it would go below 0
+ * (GIUSE 144662B-144707B); TAKE-USER-SPACE gives error 55B when the new reserved count would be below
+ * the user's pages used (TAUSE 145300B-145327B). Either way nothing changes. */
+static int test_give_and_take_user_space_refusals(void)
+{
+    ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_SMD_75MB, "GIVTAK");
+    ndfs_user_entry_t *users = NULL;
+    size_t n = 0;
+    uint8_t buf[NDFS_PAGE_SIZE * 3];
+    uint32_t base, reserved, used;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x55, sizeof(buf));
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/GTFILE:DATA", buf, sizeof(buf)));
+    base = read_raw_unreserved_pages(fs);
+    TEST_ASSERT_OK(ndfs_get_users(fs, &users, &n));
+    reserved = users[0].pages_reserved;
+    used = users[0].pages_used;
+    ndfs_free_users(users);
+    TEST_ASSERT(used > 0);
+
+    /* One page more than the pool holds: refused, nothing changed. */
+    TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_update_user_quota(fs, 0, reserved + base + 1));
+    TEST_ASSERT_EQUAL(base, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_get_users(fs, &users, &n));
+    TEST_ASSERT_EQUAL(reserved, users[0].pages_reserved);
+    ndfs_free_users(users);
+
+    /* Exactly the pool: allowed, the pool is then 0. */
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, reserved + base));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, reserved));
+    TEST_ASSERT_EQUAL(base, read_raw_unreserved_pages(fs));
+
+    /* Below the pages used: refused, nothing changed. Down to exactly the pages used: allowed. */
+    TEST_ASSERT_EQUAL(NDFS_ERR_QUOTA, ndfs_update_user_quota(fs, 0, used - 1));
+    TEST_ASSERT_EQUAL(base, read_raw_unreserved_pages(fs));
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, used));
+    TEST_ASSERT_EQUAL(base + (reserved - used), read_raw_unreserved_pages(fs));
+
+    ndfs_close(fs);
+    return 0;
+}
+
 /* ---- Master block "Unreserved Pages" is the quota pool, as SINTRAN keeps it ----
  *
  * Unreserved Pages is NOT a free page count. SINTRAN keeps it as the pages a directory can hand out
@@ -2082,6 +2141,7 @@ void run_write_comprehensive_tests(void)
     RUN_TEST(test_overwrite_file);
     RUN_TEST(test_delete_reclaims_space);
     RUN_TEST(test_unreserved_pages_is_the_quota_pool);
+    RUN_TEST(test_give_and_take_user_space_refusals);
     RUN_TEST(test_unreserved_pages_persist_does_not_touch_extended_info);
     RUN_TEST(test_rename_file);
     RUN_TEST(test_write_persistence);

@@ -403,13 +403,25 @@ static int test_update_quota(void)
     ndfs_filesystem_t *fs = NULL;
     ndfs_user_entry_t *users = NULL;
     size_t count = 0;
+    uint32_t quota;
 
     ndfs_open_buffer_copy(img, TEST_IMAGE_SIZE, false, &fs);
 
-    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, 999));
+    /* The new quota is the old one plus the whole unreserved pool: SINTRAN refuses more than the pool
+     * holds (GIVE-USER-SPACE error 54B, test_give_and_take_user_space_refusals), so a fixed 999 does
+     * not fit every image. */
+    {
+        const ndfs_master_block_t *mb = NULL;
+        TEST_ASSERT_OK(ndfs_get_users(fs, &users, &count));
+        TEST_ASSERT_OK(ndfs_get_master_block(fs, &mb));
+        quota = users[0].pages_reserved + mb->unreserved_pages;
+        ndfs_free_users(users);
+        users = NULL;
+    }
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, quota));
 
     ndfs_get_users(fs, &users, &count);
-    TEST_ASSERT_EQUAL(999, users[0].pages_reserved);
+    TEST_ASSERT_EQUAL(quota, users[0].pages_reserved);
 
     ndfs_free_users(users);
     ndfs_close(fs);

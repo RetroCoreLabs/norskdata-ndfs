@@ -3180,6 +3180,22 @@ ndfs_error_t ndfs_update_user_quota(ndfs_filesystem_t *fs,
     slot = find_user_by_index(fs, index);
     if (slot < 0) return NDFS_ERR_NOT_FOUND;
 
+    /* SINTRAN's refusals, checked before anything changes (NDInsight tools/sintran-segment-carver/
+     * versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md):
+     * GIVE-USER-SPACE takes n off the master block's unreserved count and gives error 54B when it
+     * would go below 0 (GIUSE 144662B-144707B); TAKE-USER-SPACE gives error 55B when the new
+     * reserved count would be below the user's pages used (TAUSE 145300B-145327B). */
+    if (new_pages > fs->users[slot].pages_reserved)
+    {
+        uint32_t give = new_pages - fs->users[slot].pages_reserved;
+        if (give > fs->master_block.unreserved_pages)
+            return NDFS_ERR_NO_SPACE;
+    }
+    else if (new_pages < fs->users[slot].pages_used)
+    {
+        return NDFS_ERR_QUOTA;
+    }
+
     fs->users[slot].pages_reserved = new_pages;
 
     /* The quota is taken from the Unreserved Pages pool, so the master block changes too. */
@@ -3948,7 +3964,18 @@ bool ndfs_is_unaligned(const ndfs_filesystem_t *fs)
 ndfs_error_t ndfs_get_free_pages(const ndfs_filesystem_t *fs, uint32_t *out)
 {
     if (!fs || !out) return NDFS_ERR_NULL_PTR;
-    *out = ndfs_bf_count_free(&fs->bit_file);
+    /* As DIRECTORY-STATISTICS counts PAGES UNUSED: pages 0 .. capacity-1 only, not the pages of the
+     * image past the capacity (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/
+     * file-system-s3fs/routines/141531-DIRST/README.md). The lane-2 pack: 19382, not 20836. */
+    *out = ndfs_bf_count_free_in_capacity(&fs->bit_file);
+    return NDFS_OK;
+}
+
+ndfs_error_t ndfs_get_largest_free_run(const ndfs_filesystem_t *fs, uint32_t *out)
+{
+    if (!fs || !out)
+        return NDFS_ERR_NULL_PTR;
+    *out = ndfs_bf_largest_free_run(&fs->bit_file);
     return NDFS_OK;
 }
 

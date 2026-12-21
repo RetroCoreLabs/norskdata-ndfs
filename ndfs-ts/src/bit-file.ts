@@ -137,6 +137,52 @@ export class BitFile {
     return count;
   }
 
+  /**
+   * The pages DIRECTORY-STATISTICS looks at: 0 .. size-1, size = allocCeiling (clamped to the
+   * bitmap), or the whole bitmap when no capacity is set.
+   */
+  private capacity(): number {
+    let size = this.allocCeiling;
+    if (size <= 0 || size > this.totalPages) size = this.totalPages;
+    return size;
+  }
+
+  /**
+   * Free pages as DIRECTORY-STATISTICS prints them (PAGES UNUSED): the 0 bits of pages
+   * 0 .. capacity-1; pages of the image past the capacity are not counted
+   * (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md, DIRST 141747B-142014B).
+   */
+  countFreeInCapacity(): number {
+    if (this.bitmap === null) return 0;
+    const size = this.capacity();
+    let count = 0;
+    for (let i = 0; i < size; i++) {
+      if (!this.isBlockUsed(i)) count++;
+    }
+    return count;
+  }
+
+  /**
+   * The longest run of free pages among pages 0 .. capacity-1 (MAXIMUM UNUSED CONTIGUOUS AREA).
+   * A used page or the end closes a run; the run goes on across bit-file blocks (DIRST
+   * 141766B-142036B).
+   */
+  largestFreeRun(): number {
+    if (this.bitmap === null) return 0;
+    const size = this.capacity();
+    let run = 0;
+    let longest = 0;
+    for (let i = 0; i < size; i++) {
+      if (this.isBlockUsed(i)) {
+        if (run > longest) longest = run;
+        run = 0;
+      } else {
+        run++;
+      }
+    }
+    return run > longest ? run : longest;
+  }
+
   /** Get number of free pages. */
   getFreePages(): number {
     return this.totalPages - this.calcUsedPages();

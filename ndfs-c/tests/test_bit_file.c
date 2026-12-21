@@ -9,6 +9,41 @@
 #include <ndfs/bit_file.h>
 #include <string.h>
 
+/* DIRECTORY-STATISTICS counts the 0 bits of pages 0 .. size-1 only (size = the directory's capacity,
+ * alloc_ceiling here) and the longest run of 0 bits, carried on across bit-file blocks (NDInsight
+ * tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md,
+ * DIRST 141700B-142036B; the last block is masked with B53 AND 037777B). Pages past the capacity
+ * are not counted, even when the image is bigger: on the lane-2 pack (38400 pages in the image,
+ * capacity 36945) the whole image gives 20836, SINTRAN 19382. */
+static int test_free_count_and_largest_run_stop_at_capacity(void)
+{
+    ndfs_bit_file_t bf;
+    uint32_t i;
+    memset(&bf, 0, sizeof(bf));
+
+    TEST_ASSERT_OK(ndfs_bf_init(&bf, 40000));
+    bf.alloc_ceiling = 36945;
+    /* Used: pages 0-6, 10, and 20000. Free runs: 7-9 (3), 11-19999 (19989), 20001-36944 (16944). */
+    for (i = 0; i < 7; i++)
+        ndfs_bf_mark_used(&bf, i);
+    ndfs_bf_mark_used(&bf, 10);
+    ndfs_bf_mark_used(&bf, 20000);
+    TEST_ASSERT_EQUAL(36945u - 9u, ndfs_bf_count_free_in_capacity(&bf));
+    TEST_ASSERT_EQUAL(19989u, ndfs_bf_largest_free_run(&bf));
+
+    /* The run goes on across a bit-file block (16384 pages a block): 11..19999 crosses 16384. */
+    ndfs_bf_mark_used(&bf, 5000);
+    TEST_ASSERT_EQUAL(16944u, ndfs_bf_largest_free_run(&bf));
+
+    /* No ceiling: the whole bitmap is the capacity. */
+    bf.alloc_ceiling = 0;
+    TEST_ASSERT_EQUAL(40000u - 10u, ndfs_bf_count_free_in_capacity(&bf));
+    TEST_ASSERT_EQUAL(40000u - 20001u, ndfs_bf_largest_free_run(&bf));
+
+    ndfs_bf_destroy(&bf);
+    return 0;
+}
+
 static int test_init_and_destroy(void)
 {
     ndfs_bit_file_t bf;
@@ -310,4 +345,5 @@ void run_bit_file_tests(void)
     RUN_TEST(test_load_restores_bitmap_from_bytes);
     RUN_TEST(test_load_partial_buffer_leaves_remainder_untouched);
     RUN_TEST(test_destroy_null);
+    RUN_TEST(test_free_count_and_largest_run_stop_at_capacity);
 }

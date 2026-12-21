@@ -494,8 +494,17 @@ class NdfsFileSystem:
         return ok
 
     def update_user_quota(self, index: int, new_pages: int) -> bool:
-        """Update a user's page quota."""
+        """Update a user's page quota. Refused (False, nothing changed) as SINTRAN refuses it:
+        more than the unreserved pool (GIVE-USER-SPACE error 54B) or below the pages used
+        (TAKE-USER-SPACE error 55B), NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md."""
         self._ensure_writable()
+        user = self._user_file.get_user(index)
+        if user is not None:
+            if new_pages > user.pages_reserved:
+                if new_pages - user.pages_reserved > self._master_block.unreserved_pages:
+                    return False
+            elif new_pages < user.pages_used:
+                return False
         ok = self._user_file.update_user_quota(index, new_pages)
         if ok:
             self._write_user_page(index)
@@ -732,7 +741,13 @@ class NdfsFileSystem:
         return self._unaligned
 
     def get_free_pages(self) -> int:
-        return self._bit_file.get_free_pages()
+        # As DIRECTORY-STATISTICS counts PAGES UNUSED: pages 0 .. capacity-1 only (the lane-2 pack:
+        # 19382, not the whole image's 20836). NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md
+        return self._bit_file.count_free_in_capacity()
+
+    def get_largest_free_run(self) -> int:
+        """The longest run of free pages, as DIRECTORY-STATISTICS prints it."""
+        return self._bit_file.largest_free_run()
 
     def get_used_pages(self) -> int:
         return self._bit_file.calc_used_pages()

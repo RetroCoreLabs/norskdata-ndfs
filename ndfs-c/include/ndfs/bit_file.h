@@ -72,6 +72,20 @@ uint32_t ndfs_bf_count_used(const ndfs_bit_file_t *bf);
 uint32_t ndfs_bf_count_free(const ndfs_bit_file_t *bf);
 
 /**
+ * Free pages as SINTRAN's DIRECTORY-STATISTICS counts them ("PAGES UNUSED"): the 0 bits of
+ * pages 0 .. size-1, where size is the directory's capacity (alloc_ceiling, or the whole bitmap
+ * when it is 0). Pages of the image past the capacity are not counted. NDInsight
+ * tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md.
+ */
+uint32_t ndfs_bf_count_free_in_capacity(const ndfs_bit_file_t *bf);
+
+/**
+ * The longest run of free pages among pages 0 .. size-1, as DIRECTORY-STATISTICS prints it
+ * ("MAXIMUM UNUSED CONTIGUOUS AREA"); the run goes on from one bit-file block to the next.
+ */
+uint32_t ndfs_bf_largest_free_run(const ndfs_bit_file_t *bf);
+
+/**
  * Find the first free block (starting from block 7).
  * @param out_block  Receives the block ID.
  * @return NDFS_OK or NDFS_ERR_NO_SPACE.

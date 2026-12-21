@@ -63,10 +63,33 @@ class TestRemoveUser:
 class TestUserQuota:
     def test_update_quota(self):
         ndfs = _make_fs()
-        result = ndfs.update_user_quota(0, 2000)
+        # The whole unreserved pool: SINTRAN refuses more (GIVE-USER-SPACE error 54B).
+        quota = ndfs.get_user(0).pages_reserved + ndfs.get_master_block().unreserved_pages
+        result = ndfs.update_user_quota(0, quota)
         assert result is True
         user = ndfs.get_user(0)
-        assert user.pages_reserved == 2000
+        assert user.pages_reserved == quota
+
+    def test_give_and_take_refused_as_sintran(self):
+        # NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md: GIVE-USER-SPACE gives error 54B when the unreserved
+        # count would go below 0 (GIUSE 144662B-144707B); TAKE-USER-SPACE gives error 55B when the new
+        # reserved count would be below the pages used (TAUSE 145300B-145327B). Nothing changes.
+        ndfs = _make_fs()
+        ndfs.write_file("SYSTEM/GT:DATA", bytes(NDFS_PAGE_SIZE * 3))
+        user = ndfs.get_user(0)
+        reserved, used = user.pages_reserved, user.pages_used
+        pool = ndfs.get_master_block().unreserved_pages
+        assert used > 0
+        assert ndfs.update_user_quota(0, reserved + pool + 1) is False
+        assert ndfs.get_user(0).pages_reserved == reserved
+        assert ndfs.get_master_block().unreserved_pages == pool
+        assert ndfs.update_user_quota(0, reserved + pool) is True
+        assert ndfs.get_master_block().unreserved_pages == 0
+        assert ndfs.update_user_quota(0, reserved) is True
+        assert ndfs.update_user_quota(0, used - 1) is False
+        assert ndfs.get_user(0).pages_reserved == reserved
+        assert ndfs.update_user_quota(0, used) is True
+        assert ndfs.get_master_block().unreserved_pages == pool + (reserved - used)
 
     def test_update_nonexistent_user_quota(self):
         ndfs = _make_fs()

@@ -38,8 +38,32 @@ describe('UserManagement', () => {
 
   it('update user quota', () => {
     const fs = createFS();
-    expect(fs.updateUserQuota(0, 5000)).toBe(true);
-    expect(fs.getUser(0)!.pagesReserved).toBe(5000);
+    // The whole unreserved pool: SINTRAN refuses more (GIVE-USER-SPACE error 54B).
+    const quota = fs.getUser(0)!.pagesReserved + fs.getMasterBlock().unreservedPages;
+    expect(fs.updateUserQuota(0, quota)).toBe(true);
+    expect(fs.getUser(0)!.pagesReserved).toBe(quota);
+  });
+
+  it('give and take refused as SINTRAN refuses them', () => {
+    // NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md: GIVE-USER-SPACE gives error 54B when the unreserved
+    // count would go below 0 (GIUSE 144662B-144707B); TAKE-USER-SPACE gives error 55B when the new
+    // reserved count would be below the pages used (TAUSE 145300B-145327B). Nothing changes.
+    const fs = createFS();
+    fs.writeFile('SYSTEM/GT:DATA', new Uint8Array(2048 * 3));
+    const reserved = fs.getUser(0)!.pagesReserved;
+    const used = fs.getUser(0)!.pagesUsed;
+    const pool = fs.getMasterBlock().unreservedPages;
+    expect(used).toBeGreaterThan(0);
+    expect(fs.updateUserQuota(0, reserved + pool + 1)).toBe(false);
+    expect(fs.getUser(0)!.pagesReserved).toBe(reserved);
+    expect(fs.getMasterBlock().unreservedPages).toBe(pool);
+    expect(fs.updateUserQuota(0, reserved + pool)).toBe(true);
+    expect(fs.getMasterBlock().unreservedPages).toBe(0);
+    expect(fs.updateUserQuota(0, reserved)).toBe(true);
+    expect(fs.updateUserQuota(0, used - 1)).toBe(false);
+    expect(fs.getUser(0)!.pagesReserved).toBe(reserved);
+    expect(fs.updateUserQuota(0, used)).toBe(true);
+    expect(fs.getMasterBlock().unreservedPages).toBe(pool + (reserved - used));
   });
 
   it('clear user password', () => {

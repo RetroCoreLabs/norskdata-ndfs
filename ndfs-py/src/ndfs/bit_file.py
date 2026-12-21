@@ -180,6 +180,39 @@ class BitFile:
                 count += 1
         return count
 
+    def _capacity(self) -> int:
+        """The pages DIRECTORY-STATISTICS looks at: 0 .. size-1, size = alloc_ceiling (clamped to the
+        bitmap), or the whole bitmap when no capacity is set."""
+        size = self.alloc_ceiling
+        if size <= 0 or size > self.total_pages:
+            size = self.total_pages
+        return size
+
+    def count_free_in_capacity(self) -> int:
+        """Free pages as DIRECTORY-STATISTICS prints them (PAGES UNUSED): the 0 bits of pages
+        0 .. capacity-1; pages of the image past the capacity are not counted
+        (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md, DIRST 141747B-142014B)."""
+        count = 0
+        for n in range(self._capacity()):
+            if not self.is_block_used(n):
+                count += 1
+        return count
+
+    def largest_free_run(self) -> int:
+        """The longest run of free pages among pages 0 .. capacity-1 (MAXIMUM UNUSED CONTIGUOUS AREA).
+        A used page or the end closes a run; the run goes on across bit-file blocks (DIRST
+        141766B-142036B)."""
+        run = 0
+        longest = 0
+        for n in range(self._capacity()):
+            if self.is_block_used(n):
+                if run > longest:
+                    longest = run
+                run = 0
+            else:
+                run += 1
+        return max(longest, run)
+
     def get_free_pages(self) -> int:
         """Get number of free pages."""
         return self.total_pages - self.calc_used_pages()

@@ -3,6 +3,24 @@ import { BitFile } from '../src/bit-file.js';
 import { FIRST_ALLOCATABLE_BLOCK } from '../src/constants.js';
 
 describe('BitFile', () => {
+  // DIRECTORY-STATISTICS counts the 0 bits of pages 0 .. size-1 only (size = the capacity,
+  // allocCeiling) and the longest run of 0 bits, carried across bit-file blocks
+  // (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md, DIRST 141700B-142036B). On the lane-2 pack
+  // (38400 image pages, capacity 36945) the whole image gives 20836, SINTRAN 19382.
+  it('free count and largest run stop at the capacity', () => {
+    const bf = new BitFile();
+    bf.initialize(40000);
+    bf.allocCeiling = 36945;
+    for (const n of [0, 1, 2, 3, 4, 5, 6, 10, 20000]) bf.markBlockUsed(n);
+    expect(bf.countFreeInCapacity()).toBe(36945 - 9);
+    expect(bf.largestFreeRun()).toBe(19989);
+    bf.markBlockUsed(5000);
+    expect(bf.largestFreeRun()).toBe(16944);
+    bf.allocCeiling = 0;
+    expect(bf.countFreeInCapacity()).toBe(40000 - 10);
+    expect(bf.largestFreeRun()).toBe(40000 - 20001);
+  });
+
   describe('initialize', () => {
     it('creates bitmap of correct size', () => {
       const bf = new BitFile();

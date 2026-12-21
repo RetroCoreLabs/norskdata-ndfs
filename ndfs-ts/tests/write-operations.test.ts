@@ -54,8 +54,9 @@ describe('WriteOperations', () => {
       customPages: 2000,
       directoryName: 'BIGWRITE',
     });
-    // Update SYSTEM user quota to handle this
-    fs.updateUserQuota(0, 2000);
+    // Update SYSTEM user quota to handle this: the whole unreserved pool (SINTRAN refuses more,
+    // GIVE-USER-SPACE error 54B).
+    expect(fs.updateUserQuota(0, fs.getUser(0)!.pagesReserved + fs.getMasterBlock().unreservedPages)).toBe(true);
 
     const pageCount = 600;
     const data = new Uint8Array(pageCount * NDFS_PAGE_SIZE);

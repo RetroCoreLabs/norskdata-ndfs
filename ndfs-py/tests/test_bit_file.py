@@ -10,6 +10,26 @@ from ndfs.bit_file import BitFile
 from ndfs.constants import FIRST_ALLOCATABLE_BLOCK
 
 
+class TestDirectoryStatisticsCounts:
+    # DIRECTORY-STATISTICS counts the 0 bits of pages 0 .. size-1 only (size = the capacity,
+    # alloc_ceiling) and the longest run of 0 bits, carried across bit-file blocks
+    # (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md, DIRST 141700B-142036B). On the lane-2 pack
+    # (38400 image pages, capacity 36945) the whole image gives 20836, SINTRAN 19382.
+    def test_free_count_and_largest_run_stop_at_capacity(self):
+        bf = BitFile()
+        bf.initialize(40000)
+        bf.alloc_ceiling = 36945
+        for n in list(range(7)) + [10, 20000]:
+            bf.mark_block_used(n)
+        assert bf.count_free_in_capacity() == 36945 - 9
+        assert bf.largest_free_run() == 19989
+        bf.mark_block_used(5000)
+        assert bf.largest_free_run() == 16944
+        bf.alloc_ceiling = 0
+        assert bf.count_free_in_capacity() == 40000 - 10
+        assert bf.largest_free_run() == 40000 - 20001
+
+
 class TestBitFileInitialize:
     def test_creates_bitmap_of_correct_size(self):
         bf = BitFile()

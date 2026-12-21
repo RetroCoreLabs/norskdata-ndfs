@@ -79,13 +79,15 @@ class TestUserRoundTrip:
 
     def test_user_quota_survives_export(self):
         ndfs1 = _make_fs()
-        ndfs1.update_user_quota(0, 2000)
+        # The whole unreserved pool: SINTRAN refuses more (GIVE-USER-SPACE error 54B).
+        quota = ndfs1.get_user(0).pages_reserved + ndfs1.get_master_block().unreserved_pages
+        assert ndfs1.update_user_quota(0, quota)
 
         exported = ndfs1.to_buffer()
         ndfs2 = NdfsFileSystem(exported)
 
         user = ndfs2.get_user(0)
-        assert user.pages_reserved == 2000
+        assert user.pages_reserved == quota
 
 
 class TestDeletionRoundTrip:

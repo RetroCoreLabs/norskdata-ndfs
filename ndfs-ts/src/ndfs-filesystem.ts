@@ -485,6 +485,17 @@ export class NdfsFileSystem {
   /** Update a user's page quota. */
   updateUserQuota(index: number, newPages: number): boolean {
     this.ensureWritable();
+    // Refused (false, nothing changed) as SINTRAN refuses it: more than the unreserved pool
+    // (GIVE-USER-SPACE error 54B) or below the pages used (TAKE-USER-SPACE error 55B),
+    // NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md.
+    const user = this.userFile.getUser(index);
+    if (user) {
+      if (newPages > user.pagesReserved) {
+        if (newPages - user.pagesReserved > this.masterBlock.unreservedPages) return false;
+      } else if (newPages < user.pagesUsed) {
+        return false;
+      }
+    }
     const ok = this.userFile.updateUserQuota(index, newPages);
     if (ok) {
       this.writeUserPage(index);
@@ -937,7 +948,14 @@ export class NdfsFileSystem {
   }
 
   getFreePages(): number {
-    return this.bitFile.getFreePages();
+    // As DIRECTORY-STATISTICS counts PAGES UNUSED: pages 0 .. capacity-1 only (the lane-2 pack:
+    // 19382, not the whole image's 20836). NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md
+    return this.bitFile.countFreeInCapacity();
+  }
+
+  /** The longest run of free pages, as DIRECTORY-STATISTICS prints it. */
+  getLargestFreeRun(): number {
+    return this.bitFile.largestFreeRun();
   }
 
   getUsedPages(): number {

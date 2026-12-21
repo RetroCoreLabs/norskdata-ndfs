@@ -177,8 +177,10 @@ class TestNdfsFileSystemUserManagement:
 
     def test_updates_user_quota(self):
         ndfs = NdfsFileSystem(create_test_image())
-        assert ndfs.update_user_quota(0, 2000) is True
-        assert ndfs.get_user(0).pages_reserved == 2000
+        # The whole unreserved pool: SINTRAN refuses more (GIVE-USER-SPACE error 54B).
+        quota = ndfs.get_user(0).pages_reserved + ndfs.get_master_block().unreserved_pages
+        assert ndfs.update_user_quota(0, quota) is True
+        assert ndfs.get_user(0).pages_reserved == quota
 
     def test_clears_user_password_by_index(self):
         ndfs = NdfsFileSystem(create_test_image())

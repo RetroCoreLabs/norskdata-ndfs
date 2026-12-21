@@ -141,6 +141,59 @@ uint32_t ndfs_bf_count_free(const ndfs_bit_file_t *bf)
     return bf->total_pages - ndfs_bf_count_used(bf);
 }
 
+/* The pages DIRECTORY-STATISTICS looks at: 0 .. size-1, size = the capacity (alloc_ceiling, clamped
+ * to the bitmap), or the whole bitmap when no capacity is set. */
+static uint32_t bf_capacity(const ndfs_bit_file_t *bf)
+{
+    uint32_t size = bf->alloc_ceiling;
+    if (size == 0 || size > bf->total_pages)
+        size = bf->total_pages;
+    return size;
+}
+
+uint32_t ndfs_bf_count_free_in_capacity(const ndfs_bit_file_t *bf)
+{
+    uint32_t size, i, count = 0;
+
+    if (!bf || !bf->bitmap)
+        return 0;
+    size = bf_capacity(bf);
+    /* DIRST 141747B-142014B: one for every 0 bit. */
+    for (i = 0; i < size; i++)
+    {
+        if (!ndfs_bf_is_used(bf, i))
+            count++;
+    }
+    return count;
+}
+
+uint32_t ndfs_bf_largest_free_run(const ndfs_bit_file_t *bf)
+{
+    uint32_t size, i, run = 0, longest = 0;
+
+    if (!bf || !bf->bitmap)
+        return 0;
+    size = bf_capacity(bf);
+    /* DIRST: a 0 bit adds one to the run (141766B-141775B); a 1 bit closes it (141777B-142012B);
+     * the end closes it too (142025B-142036B). The run is not reset between bit-file blocks. */
+    for (i = 0; i < size; i++)
+    {
+        if (ndfs_bf_is_used(bf, i))
+        {
+            if (run > longest)
+                longest = run;
+            run = 0;
+        }
+        else
+        {
+            run++;
+        }
+    }
+    if (run > longest)
+        longest = run;
+    return longest;
+}
+
 /* Highest page index the allocator may consider (inclusive).
  *
  * The window is bounded by the declared capacity (alloc_ceiling), NOT the device size,

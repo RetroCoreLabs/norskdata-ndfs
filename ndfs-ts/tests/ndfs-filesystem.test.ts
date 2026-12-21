@@ -253,8 +253,10 @@ describe('NdfsFileSystem', () => {
 
     it('updates user quota', () => {
       const ndfs = new NdfsFileSystem(createTestImage());
-      expect(ndfs.updateUserQuota(0, 2000)).toBe(true);
-      expect(ndfs.getUser(0)!.pagesReserved).toBe(2000);
+      // The whole unreserved pool: SINTRAN refuses more (GIVE-USER-SPACE error 54B).
+      const quota = ndfs.getUser(0)!.pagesReserved + ndfs.getMasterBlock().unreservedPages;
+      expect(ndfs.updateUserQuota(0, quota)).toBe(true);
+      expect(ndfs.getUser(0)!.pagesReserved).toBe(quota);
     });
 
     it('clears user password by index', () => {

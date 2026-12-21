@@ -710,7 +710,17 @@ bool ndfs_is_block_used(const ndfs_filesystem_t *fs, uint32_t block_id);
  */
 bool ndfs_is_unaligned(const ndfs_filesystem_t *fs);
 
+/**
+ * Free pages as DIRECTORY-STATISTICS prints them (PAGES UNUSED): the 0 bits of pages
+ * 0 .. capacity-1. Pages of the image past the directory's capacity are not counted.
+ */
 ndfs_error_t ndfs_get_free_pages(const ndfs_filesystem_t *fs, uint32_t *out);
+
+/**
+ * The longest run of free pages among pages 0 .. capacity-1, as DIRECTORY-STATISTICS prints it
+ * (MAXIMUM UNUSED CONTIGUOUS AREA ON DIRECTORY).
+ */
+ndfs_error_t ndfs_get_largest_free_run(const ndfs_filesystem_t *fs, uint32_t *out);
 
 /**
  * Get the number of used pages.
