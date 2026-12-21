@@ -2135,28 +2135,68 @@ static ndfs_error_t write_bit_file(struct ndfs_filesystem *fs)
  * Ronny's library convenience (2026-12-21), NOT SINTRAN behaviour: SINTRAN refuses a write past a
  * user's reservation with error 75B (CUSED, S3FS 055227B-055240B). Here the reservation grows instead,
  * by taking pages off the stored unreserved count; when that is too low, SYSTEM's unused reserved pages
- * go back into the count first (as TAKE-USER-SPACE would). Refused only when the disc is truly full.
+ * go back into the count first, then the other users' (the one with the most unused first), as
+ * TAKE-USER-SPACE would. Refused only when no page on the disc is free.
  * docs/NDFS-ALLOCATION-RULES.md section 7a. */
 static ndfs_error_t grow_reservation_for_host_write(struct ndfs_filesystem *fs,
                                                     ndfs_user_entry_t *user, uint32_t expansion)
 {
     uint32_t pool = fs->master_block.unreserved_pages;
+    uint64_t spare_all = 0;
+    size_t i;
 
     if (expansion > pool)
     {
+        uint32_t need = expansion - pool;
         int sys = find_user_by_index(fs, 0);
-        uint32_t spare = 0;
-        uint32_t take;
 
-        if (sys >= 0 && &fs->users[sys] != user &&
-            fs->users[sys].pages_reserved > fs->users[sys].pages_used)
-            spare = fs->users[sys].pages_reserved - fs->users[sys].pages_used;
-        if (expansion - pool > spare)
-            return NDFS_ERR_NO_SPACE; /* the disc is truly full */
-        take = expansion - pool;
-        fs->users[sys].pages_reserved -= take;
-        fs->master_block.unreserved_pages += take;
-        write_user_page(fs, 0);
+        /* What can come back: every other user's unused reserved pages. */
+        for (i = 0; i < MAX_INTERNAL_USERS; i++)
+        {
+            ndfs_user_entry_t *u = &fs->users[i];
+            if (!fs->user_valid[i] || u == user || u->pages_reserved <= u->pages_used)
+                continue;
+            spare_all += u->pages_reserved - u->pages_used;
+        }
+        if ((uint64_t)need > spare_all)
+            return NDFS_ERR_NO_SPACE; /* no page on the disc is free */
+
+        /* SYSTEM first, then the other users, the one with the most unused first. */
+        while (need > 0)
+        {
+            int pick = -1;
+            uint32_t best = 0, take;
+
+            if (sys >= 0 && &fs->users[sys] != user &&
+                fs->users[sys].pages_reserved > fs->users[sys].pages_used)
+            {
+                pick = sys;
+                best = fs->users[sys].pages_reserved - fs->users[sys].pages_used;
+            }
+            else
+            {
+                for (i = 0; i < MAX_INTERNAL_USERS; i++)
+                {
+                    ndfs_user_entry_t *u = &fs->users[i];
+                    uint32_t unused;
+                    if (!fs->user_valid[i] || u == user || u->pages_reserved <= u->pages_used)
+                        continue;
+                    unused = u->pages_reserved - u->pages_used;
+                    if (unused > best)
+                    {
+                        best = unused;
+                        pick = (int)i;
+                    }
+                }
+            }
+            if (pick < 0)
+                return NDFS_ERR_NO_SPACE;
+            take = best < need ? best : need;
+            fs->users[pick].pages_reserved -= take;
+            fs->master_block.unreserved_pages += take;
+            need -= take;
+            write_user_page(fs, fs->users[pick].user_index);
+        }
     }
     fs->master_block.unreserved_pages -= expansion;
     user->pages_reserved += expansion;

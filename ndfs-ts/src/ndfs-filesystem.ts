@@ -1888,27 +1888,40 @@ export class NdfsFileSystem {
    * Ronny's library convenience (2026-12-21), NOT SINTRAN behaviour: SINTRAN refuses a write past a
    * user's reservation with error 75B (CUSED, S3FS 055227B-055240B). Here the reservation grows instead,
    * by taking pages off the stored unreserved count; when that is too low, SYSTEM's unused reserved pages
-   * go back into the count first (as TAKE-USER-SPACE would). Refused only when the disc is truly full.
+   * go back into the count first, then the other users' (the one with the most unused first), as
+   * TAKE-USER-SPACE would. Refused only when no page on the disc is free.
    * docs/NDFS-ALLOCATION-RULES.md section 7a.
    */
   private growReservationForHostWrite(user: UserEntry, expansion: number): void {
     const mb = this.masterBlock;
     const pool = mb.unreservedPages;
     if (expansion > pool) {
-      const system = this.userFile.getUser(0);
-      let spare = 0;
-      if (system && system !== user && system.pagesReserved > system.pagesUsed) {
-        spare = system.pagesReserved - system.pagesUsed;
+      let need = expansion - pool;
+      const others: UserEntry[] = [];
+      let spareAll = 0;
+      for (const u of this.userFile.getUsers()) {
+        if (u === user || u.pagesReserved <= u.pagesUsed) continue;
+        others.push(u);
+        spareAll += u.pagesReserved - u.pagesUsed;
       }
-      if (expansion - pool > spare) {
+      if (need > spareAll) {
         throw new Error(
-          `The disc is full: need ${expansion} pages for the reservation, ${pool} unreserved and ${spare} unused in SYSTEM's reservation`,
+          `The disc is full: need ${expansion} pages for the reservation, ${pool} unreserved and ${spareAll} unused in the other users' reservations`,
         );
       }
-      const take = expansion - pool;
-      system!.pagesReserved -= take;
-      mb.unreservedPages += take;
-      this.writeUserPage(0);
+      // SYSTEM first, then the other users, the one with the most unused first.
+      others.sort((a, c) => {
+        if ((a.userIndex === 0) !== (c.userIndex === 0)) return a.userIndex === 0 ? -1 : 1;
+        return c.pagesReserved - c.pagesUsed - (a.pagesReserved - a.pagesUsed);
+      });
+      for (const u of others) {
+        if (need === 0) break;
+        const take = Math.min(need, u.pagesReserved - u.pagesUsed);
+        u.pagesReserved -= take;
+        mb.unreservedPages += take;
+        need -= take;
+        this.writeUserPage(u.userIndex);
+      }
     }
     mb.unreservedPages -= expansion;
     user.pagesReserved += expansion;

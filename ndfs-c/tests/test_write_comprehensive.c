@@ -1994,6 +1994,44 @@ static int test_unreserved_quota_raise_is_a_give(void)
  * leaves 0 unreserved. A non-SYSTEM user's write past its reservation takes SYSTEM's unused reserved
  * pages back into the count first (as TAKE-USER-SPACE would), then raises the user's reservation from
  * it. SINTRAN itself refuses such a write (75B, CUSED 055227B-055240B). */
+/* Ronny's library convenience (2026-12-21), not SINTRAN: when the count and SYSTEM's unused pages are
+ * not enough, unused reserved pages come back from the other users, the one with the most unused
+ * first. Refused only when no page on the disc is free. */
+static int test_short_write_takes_from_largest_unused_user(void)
+{
+    ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_SMD_75MB, "TAKEBACK");
+    uint8_t buf[NDFS_PAGE_SIZE * 3];
+    ndfs_user_entry_t ue;
+    uint32_t big_before, w_res;
+    uint8_t big, small, w;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x77, sizeof(buf));
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, system_pages(fs, 1)));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "BIG", 100));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "SMALL", 10));
+    TEST_ASSERT_OK(ndfs_add_user(fs, "WRITER", 0));
+    fs = reopen_with_unreserved(fs, 0);
+    TEST_ASSERT_NOT_NULL(fs);
+    big = user_index_of(fs, "BIG");
+    small = user_index_of(fs, "SMALL");
+    w = user_index_of(fs, "WRITER");
+    TEST_ASSERT_OK(ndfs_get_user(fs, big, &ue));
+    big_before = ue.pages_reserved;
+
+    TEST_ASSERT_OK(ndfs_write_file(fs, "WRITER/FILE:DATA", buf, sizeof(buf)));
+    TEST_ASSERT_OK(ndfs_get_user(fs, w, &ue));
+    w_res = ue.pages_reserved;
+    TEST_ASSERT(w_res > 0);
+    TEST_ASSERT_OK(ndfs_get_user(fs, big, &ue));
+    TEST_ASSERT_EQUAL(big_before - w_res, ue.pages_reserved);
+    TEST_ASSERT_OK(ndfs_get_user(fs, small, &ue));
+    TEST_ASSERT_EQUAL(10, ue.pages_reserved);
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
 static int test_fresh_floppy_copy_as_other_user_works(void)
 {
     ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_FLOPPY_360KB, "FLOPCOPY");
@@ -2494,6 +2532,7 @@ void run_write_comprehensive_tests(void)
     RUN_TEST(test_unreserved_object_file_turns_subindexed_takes_two);
     RUN_TEST(test_unreserved_quota_raise_is_a_give);
     RUN_TEST(test_fresh_floppy_copy_as_other_user_works);
+    RUN_TEST(test_short_write_takes_from_largest_unused_user);
     RUN_TEST(test_give_and_take_user_space_refusals);
     RUN_TEST(test_unreserved_pages_persist_does_not_touch_extended_info);
     RUN_TEST(test_rename_file);

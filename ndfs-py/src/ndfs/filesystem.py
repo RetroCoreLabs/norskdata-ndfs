@@ -2018,23 +2018,30 @@ class NdfsFileSystem:
         Ronny's library convenience (2026-12-21), NOT SINTRAN behaviour: SINTRAN refuses a write past a
         user's reservation with error 75B (CUSED, S3FS 055227B-055240B). Here the reservation grows instead,
         by taking pages off the stored unreserved count; when that is too low, SYSTEM's unused reserved pages
-        go back into the count first (as TAKE-USER-SPACE would). Refused only when the disc is truly full.
+        go back into the count first, then the other users' (the one with the most unused first), as
+        TAKE-USER-SPACE would. Refused only when no page on the disc is free.
         docs/NDFS-ALLOCATION-RULES.md section 7a.
         """
         mb = self._master_block
         pool = mb.unreserved_pages
         if expansion > pool:
-            system = self._user_file.get_user(0)
-            spare = 0
-            if system is not None and system is not user and system.pages_reserved > system.pages_used:
-                spare = system.pages_reserved - system.pages_used
-            if expansion - pool > spare:
+            need = expansion - pool
+            others = [u for u in self._user_file.get_users()
+                      if u is not user and u.pages_reserved > u.pages_used]
+            spare_all = sum(u.pages_reserved - u.pages_used for u in others)
+            if need > spare_all:
                 raise IOError(f"The disc is full: need {expansion} pages for the reservation, "
-                              f"{pool} unreserved and {spare} unused in SYSTEM's reservation")
-            take = expansion - pool
-            system.pages_reserved -= take
-            mb.unreserved_pages += take
-            self._write_user_page(0)
+                              f"{pool} unreserved and {spare_all} unused in the other users' reservations")
+            # SYSTEM first, then the other users, the one with the most unused first.
+            others.sort(key=lambda u: (u.user_index != 0, -(u.pages_reserved - u.pages_used)))
+            for u in others:
+                if need == 0:
+                    break
+                take = min(need, u.pages_reserved - u.pages_used)
+                u.pages_reserved -= take
+                mb.unreserved_pages += take
+                need -= take
+                self._write_user_page(u.user_index)
         mb.unreserved_pages -= expansion
         user.pages_reserved += expansion
 

@@ -424,4 +424,26 @@ describe('Stored unreserved count', () => {
     const again = new NdfsFileSystem(f.toBuffer(), true);
     expect(again.getUser(0)!.pagesReserved).toBe(sysBefore - res);
   });
+
+  it('a short write takes back pages from the user with the most unused', () => {
+    // Ronny's library convenience (2026-12-21), not SINTRAN: when the count and SYSTEM's unused pages
+    // are not enough, unused reserved pages come back from the other users, the one with the most
+    // unused first. Refused only when no page on the disc is free.
+    let f = createFS(40000);
+    expect(f.updateUserQuota(0, f.getUser(0)!.pagesUsed)).toBe(true);
+    expect(f.addUser('BIG', 100)).toBe(true);
+    expect(f.addUser('SMALL', 10)).toBe(true);
+    expect(f.addUser('WRITER', 0)).toBe(true);
+    f = withUnreserved(f, 0);
+    const big = indexOf(f, 'BIG');
+    const small = indexOf(f, 'SMALL');
+    const w = indexOf(f, 'WRITER');
+    const bigBefore = f.getUser(big)!.pagesReserved;
+    f.writeFile('WRITER/FILE:DATA', new Uint8Array(3 * NDFS_PAGE_SIZE).fill(0x77));
+    const wRes = f.getUser(w)!.pagesReserved;
+    expect(wRes).toBeGreaterThan(0);
+    expect(f.getUser(big)!.pagesReserved).toBe(bigBefore - wRes);
+    expect(f.getUser(small)!.pagesReserved).toBe(10);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+  });
 });

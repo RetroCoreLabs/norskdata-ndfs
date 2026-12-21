@@ -512,3 +512,22 @@ class TestStoredUnreservedCount:
         assert _raw_unreserved_pages(fs) == 0
         again = NdfsFileSystem(fs.to_buffer(), read_only=True)
         assert again.get_user(0).pages_reserved == sys_before - res
+
+    def test_short_write_takes_from_largest_unused_user(self):
+        # Ronny's library convenience (2026-12-21), not SINTRAN: when the count and SYSTEM's unused
+        # pages are not enough, unused reserved pages come back from the other users, the one with
+        # the most unused first. Refused only when no page on the disc is free.
+        fs = _make_fs(40000)
+        assert fs.update_user_quota(0, fs.get_user(0).pages_used)
+        assert fs.add_user("BIG", 100)
+        assert fs.add_user("SMALL", 10)
+        assert fs.add_user("WRITER", 0)
+        fs = _with_unreserved(fs, 0)
+        big, small, w = _index_of(fs, "BIG"), _index_of(fs, "SMALL"), _index_of(fs, "WRITER")
+        big_before = fs.get_user(big).pages_reserved
+        fs.write_file("WRITER/FILE:DATA", b"w" * (3 * NDFS_PAGE_SIZE))
+        w_res = fs.get_user(w).pages_reserved
+        assert w_res > 0
+        assert fs.get_user(big).pages_reserved == big_before - w_res
+        assert fs.get_user(small).pages_reserved == 10
+        assert _raw_unreserved_pages(fs) == 0

@@ -231,9 +231,11 @@ How the libraries do each step (C `ndfs-c/src/filesystem.c`, Python `ndfs-py/src
 - Adding a user with pages is `CREATE-USER` then `GIVE-USER-SPACE`: refused (54B) when the pool holds fewer.
 - A write past a user's reservation, not in strict mode: **a library convenience Ronny chose (2026-12-21); it is NOT
   SINTRAN behaviour.** The user's reservation grows by the pages the write needs, taken off the unreserved count. When
-  the count holds too few, SYSTEM's unused reserved pages (reserved minus used) are first taken back into the count, as
-  `TAKE-USER-SPACE` would do, and SYSTEM's entry is written. The write is refused only when the disc is truly full: the
-  count plus SYSTEM's unused pages is still too small. This is what lets a host tool copy files onto a fresh floppy
+  the count holds too few, unused reserved pages (reserved minus used) are taken back into the count, as
+  `TAKE-USER-SPACE` would do, in this order: SYSTEM first, then the other users, the one with the most unused pages
+  first; never from the writing user, and only as many as needed. Each user it takes from has its entry written. The
+  write is refused only when no page on the disc is free: the count plus every other user's unused pages is still too
+  small (`test_short_write_takes_from_largest_unused_user`). This is what lets a host tool copy files onto a fresh floppy
   (SYSTEM holds every page, 0 unreserved) as a user other than SYSTEM (`test_fresh_floppy_copy_as_other_user_works`,
   `test_fresh_floppy_copy_as_other_user_works` in Python, `a fresh floppy copy as a non-SYSTEM user works` in
   TypeScript).
