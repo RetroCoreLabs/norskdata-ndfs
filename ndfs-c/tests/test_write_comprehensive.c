@@ -1757,6 +1757,15 @@ static uint8_t user_index_of(ndfs_filesystem_t *fs, const char *name)
     return idx;
 }
 
+/* SYSTEM's reserved pages (used = 0) or used pages (used = 1). */
+static uint32_t system_pages(ndfs_filesystem_t *fs, int used)
+{
+    ndfs_user_entry_t ue;
+    if (ndfs_get_user(fs, 0, &ue) != NDFS_OK)
+        return 0xFFFFFFFFu;
+    return used ? ue.pages_used : ue.pages_reserved;
+}
+
 static uint32_t user_pages_used(ndfs_filesystem_t *fs, uint8_t index)
 {
     ndfs_user_entry_t *users = NULL;
@@ -1968,11 +1977,55 @@ static int test_unreserved_quota_raise_is_a_give(void)
     TEST_ASSERT_EQUAL(4986 - reserved, read_raw_unreserved_pages(fs));
     ndfs_close(fs);
 
-    fs = reopen_with_unreserved(create_writable(NDFS_TMPL_SMD_75MB, "RAISE0"), 0);
+    /* Truly full: the count is 0 and SYSTEM has no unused reserved pages to give back. */
+    fs = create_writable(NDFS_TMPL_SMD_75MB, "RAISE0");
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_update_user_quota(fs, 0, system_pages(fs, 1)));
+    fs = reopen_with_unreserved(fs, 0);
     TEST_ASSERT_NOT_NULL(fs);
     TEST_ASSERT_OK(ndfs_add_user(fs, "RAISER", 0));
     TEST_ASSERT_EQUAL(NDFS_ERR_NO_SPACE, ndfs_write_file(fs, "RAISER/ONE:DATA", buf, sizeof(buf)));
     TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+/* Ronny's library convenience (2026-12-21), not SINTRAN: a fresh floppy gives SYSTEM every page and
+ * leaves 0 unreserved. A non-SYSTEM user's write past its reservation takes SYSTEM's unused reserved
+ * pages back into the count first (as TAKE-USER-SPACE would), then raises the user's reservation from
+ * it. SINTRAN itself refuses such a write (75B, CUSED 055227B-055240B). */
+static int test_fresh_floppy_copy_as_other_user_works(void)
+{
+    ndfs_filesystem_t *fs = create_writable(NDFS_TMPL_FLOPPY_360KB, "FLOPCOPY");
+    uint8_t buf[NDFS_PAGE_SIZE * 3];
+    uint32_t sys_before, sys_after, user_res, idx;
+    uint8_t *img = NULL;
+    size_t size = 0;
+    ndfs_filesystem_t *fs2 = NULL;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    memset(buf, 0x66, sizeof(buf));
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+    sys_before = system_pages(fs, 0);
+    TEST_ASSERT_OK(ndfs_add_user(fs, "COPIER", 0));
+    idx = user_index_of(fs, "COPIER");
+    TEST_ASSERT_OK(ndfs_write_file(fs, "COPIER/FILE:DATA", buf, sizeof(buf)));
+    sys_after = system_pages(fs, 0);
+    {
+        ndfs_user_entry_t ue;
+        TEST_ASSERT_OK(ndfs_get_user(fs, (uint8_t)idx, &ue));
+        user_res = ue.pages_reserved;
+    }
+    TEST_ASSERT(user_res > 0);
+    TEST_ASSERT_EQUAL(sys_before - user_res, sys_after);
+    TEST_ASSERT_EQUAL(0, read_raw_unreserved_pages(fs));
+
+    /* The change to SYSTEM's entry is on the disc too. */
+    TEST_ASSERT_OK(ndfs_to_buffer(fs, &img, &size));
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(img, size, true, &fs2));
+    TEST_ASSERT_EQUAL(sys_after, system_pages(fs2, 0));
+    ndfs_close(fs2);
+    free(img);
     ndfs_close(fs);
     return 0;
 }
@@ -2440,6 +2493,7 @@ void run_write_comprehensive_tests(void)
     RUN_TEST(test_unreserved_new_object_file_page_charged_to_user);
     RUN_TEST(test_unreserved_object_file_turns_subindexed_takes_two);
     RUN_TEST(test_unreserved_quota_raise_is_a_give);
+    RUN_TEST(test_fresh_floppy_copy_as_other_user_works);
     RUN_TEST(test_give_and_take_user_space_refusals);
     RUN_TEST(test_unreserved_pages_persist_does_not_touch_extended_info);
     RUN_TEST(test_rename_file);

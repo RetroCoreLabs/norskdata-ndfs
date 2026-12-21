@@ -357,13 +357,7 @@ export class NdfsFileSystem {
         if (freeOnDisk < expansion) {
           throw new Error(`Insufficient disk space: need ${expansion} pages, only ${freeOnDisk} available`);
         }
-        // Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
-        // stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
-        if (expansion > this.masterBlock.unreservedPages) {
-          throw new Error(`GIVE-USER-SPACE refused (54B): need ${expansion} pages, only ${this.masterBlock.unreservedPages} unreserved`);
-        }
-        this.masterBlock.unreservedPages -= expansion;
-        user.pagesReserved += expansion;
+        this.growReservationForHostWrite(user, expansion);
       }
     }
 
@@ -1889,6 +1883,37 @@ export class NdfsFileSystem {
    * block, per docs\NDFS-FORMAT.md's "User File | Indexed (01)" table), so
    * there is no SubIndexed case to handle here.
    */
+  /**
+   * Grow `user`'s reservation by `expansion` pages for a write past it (not strict).
+   * Ronny's library convenience (2026-12-21), NOT SINTRAN behaviour: SINTRAN refuses a write past a
+   * user's reservation with error 75B (CUSED, S3FS 055227B-055240B). Here the reservation grows instead,
+   * by taking pages off the stored unreserved count; when that is too low, SYSTEM's unused reserved pages
+   * go back into the count first (as TAKE-USER-SPACE would). Refused only when the disc is truly full.
+   * docs/NDFS-ALLOCATION-RULES.md section 7a.
+   */
+  private growReservationForHostWrite(user: UserEntry, expansion: number): void {
+    const mb = this.masterBlock;
+    const pool = mb.unreservedPages;
+    if (expansion > pool) {
+      const system = this.userFile.getUser(0);
+      let spare = 0;
+      if (system && system !== user && system.pagesReserved > system.pagesUsed) {
+        spare = system.pagesReserved - system.pagesUsed;
+      }
+      if (expansion - pool > spare) {
+        throw new Error(
+          `The disc is full: need ${expansion} pages for the reservation, ${pool} unreserved and ${spare} unused in SYSTEM's reservation`,
+        );
+      }
+      const take = expansion - pool;
+      system!.pagesReserved -= take;
+      mb.unreservedPages += take;
+      this.writeUserPage(0);
+    }
+    mb.unreservedPages -= expansion;
+    user.pagesReserved += expansion;
+  }
+
   /** True when the user-file data page that would hold `userIndex` is not there yet. */
   private userDirPageMissing(userIndex: number): boolean {
     const mb = this.masterBlock;
@@ -2075,13 +2100,7 @@ export class NdfsFileSystem {
             `only ${freeOnDisk} available`,
         );
       }
-      // Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
-      // stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
-      if (expansion > this.masterBlock.unreservedPages) {
-        throw new Error(`GIVE-USER-SPACE refused (54B): need ${expansion} pages, only ${this.masterBlock.unreservedPages} unreserved`);
-      }
-      this.masterBlock.unreservedPages -= expansion;
-      user.pagesReserved += expansion;
+      this.growReservationForHostWrite(user, expansion);
     }
 
     const slot = this.allocateUserObjectSlot(user);

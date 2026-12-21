@@ -398,9 +398,30 @@ describe('Stored unreserved count', () => {
     expect(reserved).toBeGreaterThan(0);
     expect(readOnDiskUnreservedPages(f)).toBe(4986 - reserved);
 
-    f = withUnreserved(createFS(40000), 0);
+    // Truly full: the count is 0 and SYSTEM has no unused reserved pages to give back.
+    f = createFS(40000);
+    expect(f.updateUserQuota(0, f.getUser(0)!.pagesUsed)).toBe(true);
+    f = withUnreserved(f, 0);
     expect(f.addUser('RAISER', 0)).toBe(true);
-    expect(() => f.writeFile('RAISER/ONE:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x72))).toThrow(/54B/);
+    expect(() => f.writeFile('RAISER/ONE:DATA', new Uint8Array(NDFS_PAGE_SIZE).fill(0x72))).toThrow();
     expect(readOnDiskUnreservedPages(f)).toBe(0);
+  });
+
+  it('a fresh floppy copy as a non-SYSTEM user works', () => {
+    // Ronny's library convenience (2026-12-21), not SINTRAN: SYSTEM's unused reserved pages go back
+    // into the count first, then the user's reservation is raised from it. SINTRAN itself refuses
+    // such a write (75B, CUSED 055227B-055240B).
+    const f = NdfsFileSystem.createImage({ template: ImageTemplate.Floppy360KB, directoryName: 'FLOPCOPY' });
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+    const sysBefore = f.getUser(0)!.pagesReserved;
+    expect(f.addUser('COPIER', 0)).toBe(true);
+    const idx = indexOf(f, 'COPIER');
+    f.writeFile('COPIER/FILE:DATA', new Uint8Array(3 * NDFS_PAGE_SIZE).fill(0x66));
+    const res = f.getUser(idx)!.pagesReserved;
+    expect(res).toBeGreaterThan(0);
+    expect(f.getUser(0)!.pagesReserved).toBe(sysBefore - res);
+    expect(readOnDiskUnreservedPages(f)).toBe(0);
+    const again = new NdfsFileSystem(f.toBuffer(), true);
+    expect(again.getUser(0)!.pagesReserved).toBe(sysBefore - res);
   });
 });

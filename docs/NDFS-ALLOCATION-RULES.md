@@ -229,9 +229,19 @@ How the libraries do each step (C `ndfs-c/src/filesystem.c`, Python `ndfs-py/src
   for the object file's index page, then the users' quotas given. That is the same number the images had before (9 runs
   on SINTRAN M).
 - Adding a user with pages is `CREATE-USER` then `GIVE-USER-SPACE`: refused (54B) when the pool holds fewer.
-- A write past a user's reservation (not strict) raises the reservation as a `GIVE-USER-SPACE` for the host tool: the
-  pages come off the count, and it is refused (54B) when the count holds fewer. This is not a SINTRAN operation; SINTRAN
-  refuses such a write with 75B (strict mode).
+- A write past a user's reservation, not in strict mode: **a library convenience Ronny chose (2026-12-21); it is NOT
+  SINTRAN behaviour.** The user's reservation grows by the pages the write needs, taken off the unreserved count. When
+  the count holds too few, SYSTEM's unused reserved pages (reserved minus used) are first taken back into the count, as
+  `TAKE-USER-SPACE` would do, and SYSTEM's entry is written. The write is refused only when the disc is truly full: the
+  count plus SYSTEM's unused pages is still too small. This is what lets a host tool copy files onto a fresh floppy
+  (SYSTEM holds every page, 0 unreserved) as a user other than SYSTEM (`test_fresh_floppy_copy_as_other_user_works`,
+  `test_fresh_floppy_copy_as_other_user_works` in Python, `a fresh floppy copy as a non-SYSTEM user works` in
+  TypeScript).
+- What SINTRAN does instead (strict mode follows it): every page a user takes goes through CUSED (S3FS 055206B, NDInsight
+  `.../routines/055206-CUSED/README.md`). It adds the pages to the user's pages used (entry words 20B-21B); when the
+  reservation (words 16B-17B) minus the new count is below 0 it gives error 75B and changes nothing (055227B-055240B).
+  SINTRAN never raises a reservation by itself, and nothing in CUSED touches the unreserved count. Not read: the text of
+  error 75B, and CUSED's callers other than WOBJE.
 - Opening an image reads the stored word; writing the master block writes it back as it is.
 
 Cases SINTRAN's code has not been read for. The libraries stop on them by name instead of guessing:

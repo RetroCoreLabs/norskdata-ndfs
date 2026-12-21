@@ -486,8 +486,29 @@ class TestStoredUnreservedCount:
         assert reserved > 0
         assert _raw_unreserved_pages(fs) == 4986 - reserved
 
-        fs = _with_unreserved(_make_fs(40000), 0)
+        # Truly full: the count is 0 and SYSTEM has no unused reserved pages to give back.
+        fs = _make_fs(40000)
+        assert fs.update_user_quota(0, fs.get_user(0).pages_used)
+        fs = _with_unreserved(fs, 0)
         assert fs.add_user("RAISER", 0)
-        with pytest.raises(IOError, match="54B"):
+        with pytest.raises(IOError):
             fs.write_file("RAISER/ONE:DATA", b"r" * NDFS_PAGE_SIZE)
         assert _raw_unreserved_pages(fs) == 0
+
+    def test_fresh_floppy_copy_as_other_user_works(self):
+        # Ronny's library convenience (2026-12-21), not SINTRAN: SYSTEM's unused reserved pages go
+        # back into the count first, then the user's reservation is raised from it. SINTRAN itself
+        # refuses such a write (75B, CUSED 055227B-055240B).
+        fs = NdfsFileSystem.create_image(ImageCreationOptions(
+            template=ImageTemplate.Floppy360KB, directory_name="FLOPCOPY"))
+        assert _raw_unreserved_pages(fs) == 0
+        sys_before = fs.get_user(0).pages_reserved
+        assert fs.add_user("COPIER", 0)
+        idx = _index_of(fs, "COPIER")
+        fs.write_file("COPIER/FILE:DATA", b"f" * (3 * NDFS_PAGE_SIZE))
+        res = fs.get_user(idx).pages_reserved
+        assert res > 0
+        assert fs.get_user(0).pages_reserved == sys_before - res
+        assert _raw_unreserved_pages(fs) == 0
+        again = NdfsFileSystem(fs.to_buffer(), read_only=True)
+        assert again.get_user(0).pages_reserved == sys_before - res

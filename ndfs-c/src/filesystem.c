@@ -2131,6 +2131,38 @@ static ndfs_error_t write_bit_file(struct ndfs_filesystem *fs)
 
 /* Write the single UserFile data page that holds user `user_index`
  * (page = user_index / 32), rebuilt from the in-memory user entries. */
+/* Grow @p user's reservation by @p expansion pages for a write past it (not strict).
+ * Ronny's library convenience (2026-12-21), NOT SINTRAN behaviour: SINTRAN refuses a write past a
+ * user's reservation with error 75B (CUSED, S3FS 055227B-055240B). Here the reservation grows instead,
+ * by taking pages off the stored unreserved count; when that is too low, SYSTEM's unused reserved pages
+ * go back into the count first (as TAKE-USER-SPACE would). Refused only when the disc is truly full.
+ * docs/NDFS-ALLOCATION-RULES.md section 7a. */
+static ndfs_error_t grow_reservation_for_host_write(struct ndfs_filesystem *fs,
+                                                    ndfs_user_entry_t *user, uint32_t expansion)
+{
+    uint32_t pool = fs->master_block.unreserved_pages;
+
+    if (expansion > pool)
+    {
+        int sys = find_user_by_index(fs, 0);
+        uint32_t spare = 0;
+        uint32_t take;
+
+        if (sys >= 0 && &fs->users[sys] != user &&
+            fs->users[sys].pages_reserved > fs->users[sys].pages_used)
+            spare = fs->users[sys].pages_reserved - fs->users[sys].pages_used;
+        if (expansion - pool > spare)
+            return NDFS_ERR_NO_SPACE; /* the disc is truly full */
+        take = expansion - pool;
+        fs->users[sys].pages_reserved -= take;
+        fs->master_block.unreserved_pages += take;
+        write_user_page(fs, 0);
+    }
+    fs->master_block.unreserved_pages -= expansion;
+    user->pages_reserved += expansion;
+    return NDFS_OK;
+}
+
 static ndfs_error_t write_user_page(struct ndfs_filesystem *fs, uint32_t user_index)
 {
     const ndfs_master_block_t *mb = &fs->master_block;
@@ -2749,13 +2781,9 @@ static ndfs_error_t write_file_impl(ndfs_filesystem_t *fs,
             if (fs->strict_quota) return NDFS_ERR_QUOTA;   /* SINTRAN 75B (CUSED), row 45 */
             uint32_t free_on_disk = ndfs_bf_count_free(&fs->bit_file);
             if (free_on_disk < expansion) return NDFS_ERR_NO_SPACE;
-            /* Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages
-             * off the stored unreserved count and is refused when that holds fewer (54B, GIUSE
-             * 144662B-144707B). */
-            if (expansion > fs->master_block.unreserved_pages)
-                return NDFS_ERR_NO_SPACE;
-            fs->master_block.unreserved_pages -= expansion;
-            user->pages_reserved += expansion;
+            err = grow_reservation_for_host_write(fs, user, expansion);
+            if (err != NDFS_OK)
+                return err;
         }
     }
 
@@ -2896,11 +2924,9 @@ ndfs_error_t ndfs_create_contiguous_file(ndfs_filesystem_t *fs,
             uint32_t expansion = pages - (avail > 0 ? (uint32_t)avail : 0);
             if (fs->strict_quota) return NDFS_ERR_QUOTA;   /* SINTRAN 75B (CUSED), row 45 */
             if (ndfs_bf_count_free(&fs->bit_file) < expansion) return NDFS_ERR_NO_SPACE;
-            /* GIVE-USER-SPACE for the host tool, as above (54B). */
-            if (expansion > fs->master_block.unreserved_pages)
-                return NDFS_ERR_NO_SPACE;
-            fs->master_block.unreserved_pages -= expansion;
-            user->pages_reserved += expansion;
+            ndfs_error_t gerr = grow_reservation_for_host_write(fs, user, expansion);
+            if (gerr != NDFS_OK)
+                return gerr;
         }
     }
 

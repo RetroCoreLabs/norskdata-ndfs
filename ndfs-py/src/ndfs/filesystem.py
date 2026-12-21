@@ -366,13 +366,7 @@ class NdfsFileSystem:
                         f"Insufficient disk space: need {expansion} pages, "
                         f"only {free_on_disk} available"
                     )
-                # Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
-                # stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
-                if expansion > self._master_block.unreserved_pages:
-                    raise IOError(f"GIVE-USER-SPACE refused (54B): need {expansion} pages, "
-                                  f"only {self._master_block.unreserved_pages} unreserved")
-                self._master_block.unreserved_pages -= expansion
-                user.pages_reserved += expansion
+                self._grow_reservation_for_host_write(user, expansion)
 
         if existing is not None:
             self._update_existing_file(existing, user, file_data, holes)
@@ -2018,6 +2012,32 @@ class NdfsFileSystem:
             BlockPointer(blk, PointerType.Contiguous).to_bytes(inner_page, inner_idx * 4)
             self._write_page(sub_ptr.block_id, inner_page)
 
+    def _grow_reservation_for_host_write(self, user: UserEntry, expansion: int) -> None:
+        """Grow *user*'s reservation by *expansion* pages for a write past it (not strict).
+
+        Ronny's library convenience (2026-12-21), NOT SINTRAN behaviour: SINTRAN refuses a write past a
+        user's reservation with error 75B (CUSED, S3FS 055227B-055240B). Here the reservation grows instead,
+        by taking pages off the stored unreserved count; when that is too low, SYSTEM's unused reserved pages
+        go back into the count first (as TAKE-USER-SPACE would). Refused only when the disc is truly full.
+        docs/NDFS-ALLOCATION-RULES.md section 7a.
+        """
+        mb = self._master_block
+        pool = mb.unreserved_pages
+        if expansion > pool:
+            system = self._user_file.get_user(0)
+            spare = 0
+            if system is not None and system is not user and system.pages_reserved > system.pages_used:
+                spare = system.pages_reserved - system.pages_used
+            if expansion - pool > spare:
+                raise IOError(f"The disc is full: need {expansion} pages for the reservation, "
+                              f"{pool} unreserved and {spare} unused in SYSTEM's reservation")
+            take = expansion - pool
+            system.pages_reserved -= take
+            mb.unreserved_pages += take
+            self._write_user_page(0)
+        mb.unreserved_pages -= expansion
+        user.pages_reserved += expansion
+
     def _user_dir_page_missing(self, user_index: int) -> bool:
         """True when the user-file data page that would hold *user_index* is not there yet."""
         mb = self._master_block
@@ -2231,13 +2251,7 @@ class NdfsFileSystem:
                     f"Insufficient disk space: need {expansion} more pages for the quota, "
                     f"only {free_on_disk} available"
                 )
-            # Raising the reservation is a GIVE-USER-SPACE done for the host tool: it takes the pages off the
-            # stored unreserved count and is refused when that holds fewer (54B, GIUSE 144662B-144707B).
-            if expansion > self._master_block.unreserved_pages:
-                raise IOError(f"GIVE-USER-SPACE refused (54B): need {expansion} pages, "
-                              f"only {self._master_block.unreserved_pages} unreserved")
-            self._master_block.unreserved_pages -= expansion
-            user.pages_reserved += expansion
+            self._grow_reservation_for_host_write(user, expansion)
 
         obj_index = self._allocate_user_object_slot(user)
         self._ensure_object_dir_page(obj_index, user.user_index)
