@@ -180,7 +180,7 @@ class BitFile:
                 count += 1
         return count
 
-    def _capacity(self) -> int:
+    def capacity(self) -> int:
         """The pages DIRECTORY-STATISTICS looks at: 0 .. size-1, size = alloc_ceiling (clamped to the
         bitmap), or the whole bitmap when no capacity is set."""
         size = self.alloc_ceiling
@@ -193,7 +193,7 @@ class BitFile:
         0 .. capacity-1; pages of the image past the capacity are not counted
         (NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md, DIRST 141747B-142014B)."""
         count = 0
-        for n in range(self._capacity()):
+        for n in range(self.capacity()):
             if not self.is_block_used(n):
                 count += 1
         return count
@@ -204,7 +204,7 @@ class BitFile:
         141766B-142036B)."""
         run = 0
         longest = 0
-        for n in range(self._capacity()):
+        for n in range(self.capacity()):
             if self.is_block_used(n):
                 if run > longest:
                     longest = run

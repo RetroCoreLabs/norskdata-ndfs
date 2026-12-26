@@ -141,7 +141,7 @@ export class BitFile {
    * The pages DIRECTORY-STATISTICS looks at: 0 .. size-1, size = allocCeiling (clamped to the
    * bitmap), or the whole bitmap when no capacity is set.
    */
-  private capacity(): number {
+  capacity(): number {
     let size = this.allocCeiling;
     if (size <= 0 || size > this.totalPages) size = this.totalPages;
     return size;

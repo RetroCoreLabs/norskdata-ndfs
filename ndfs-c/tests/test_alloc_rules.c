@@ -215,6 +215,35 @@ static ndfs_filesystem_t *new_smd75(void)
     return fs;
 }
 
+/* The directory's size as DIRECTORY-STATISTICS prints it (OUT OF n PAGES): the capacity the free
+ * counts look at, the Extended Info Block's pages available clamped to the image, or the whole
+ * image when there is none (a floppy). The SMD 75MB template: capacity 36945 in an image of 38400
+ * pages (the lane-2 pack, boot 129: OUT OF 36945 PAGES); the 1.2 MB floppy: 616 (floppy
+ * 210691D04-XX-01D, boot 129: OUT OF 616 PAGES). */
+static int test_capacity_pages(void)
+{
+    ndfs_filesystem_t *fs = new_smd75();
+    ndfs_image_options_t opts;
+    uint32_t pages = 0;
+
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(ndfs_get_capacity_pages(fs, &pages));
+    TEST_ASSERT_EQUAL(36945u, pages);
+    TEST_ASSERT_EQUAL(38400u, ndfs_get_total_pages(fs));
+    ndfs_close(fs);
+
+    fs = NULL;
+    ndfs_image_options_init(&opts);
+    opts.template_type = NDFS_TMPL_FLOPPY_12MB;
+    strcpy(opts.directory_name, "FLOP");
+    TEST_ASSERT_OK(ndfs_create_image(&fs, &opts));
+    TEST_ASSERT_OK(ndfs_get_capacity_pages(fs, &pages));
+    TEST_ASSERT_EQUAL(616u, pages);
+    TEST_ASSERT_EQUAL(NDFS_ERR_NULL_PTR, ndfs_get_capacity_pages(fs, NULL));
+    ndfs_close(fs);
+    return 0;
+}
+
 static uint32_t used_of(ndfs_filesystem_t *fs, const char *name)
 {
     ndfs_user_entry_t *users = NULL;
@@ -556,6 +585,7 @@ void run_alloc_rules_tests(void)
     RUN_TEST(test_single_page_file_uses_block_rule);
     RUN_TEST(test_new_files_get_owner_default_access);
     RUN_TEST(test_empty_file_owns_no_page);
+    RUN_TEST(test_capacity_pages);
     RUN_TEST(test_new_files_get_a_date);
     RUN_TEST(test_indexed_file_placement);
     RUN_TEST(test_quota_charges_index_and_object_pages);

@@ -723,6 +723,13 @@ ndfs_error_t ndfs_get_free_pages(const ndfs_filesystem_t *fs, uint32_t *out);
 ndfs_error_t ndfs_get_largest_free_run(const ndfs_filesystem_t *fs, uint32_t *out);
 
 /**
+ * The directory's size as DIRECTORY-STATISTICS prints it (OUT OF n PAGES): the capacity the two
+ * counts above look at - the Extended Info Block's pages available, clamped to the image, or the
+ * whole image when there is no valid Extended Info Block (a floppy).
+ */
+ndfs_error_t ndfs_get_capacity_pages(const ndfs_filesystem_t *fs, uint32_t *out);
+
+/**
  * Get the number of used pages.
  * @param out  Receives the count of used pages.
  */

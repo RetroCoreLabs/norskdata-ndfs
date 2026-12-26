@@ -35,8 +35,13 @@ static int test_free_count_and_largest_run_stop_at_capacity(void)
     ndfs_bf_mark_used(&bf, 5000);
     TEST_ASSERT_EQUAL(16944u, ndfs_bf_largest_free_run(&bf));
 
+    TEST_ASSERT_EQUAL(36945u, ndfs_bf_capacity(&bf));
+    /* A ceiling above the bitmap is clamped to it. */
+    bf.alloc_ceiling = 50000;
+    TEST_ASSERT_EQUAL(40000u, ndfs_bf_capacity(&bf));
     /* No ceiling: the whole bitmap is the capacity. */
     bf.alloc_ceiling = 0;
+    TEST_ASSERT_EQUAL(40000u, ndfs_bf_capacity(&bf));
     TEST_ASSERT_EQUAL(40000u - 10u, ndfs_bf_count_free_in_capacity(&bf));
     TEST_ASSERT_EQUAL(40000u - 20001u, ndfs_bf_largest_free_run(&bf));
 

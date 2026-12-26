@@ -141,6 +141,20 @@ def new_smd75():
         template=ImageTemplate.Smd75MB, directory_name="ALLOC")))
 
 
+def test_capacity_pages():
+    # The directory's size as DIRECTORY-STATISTICS prints it (OUT OF n PAGES): the capacity the free
+    # counts look at, the Extended Info Block's pages available clamped to the image, or the whole
+    # image when there is none (a floppy). The SMD 75MB template: capacity 36945 in an image of 38400
+    # pages (the lane-2 pack, boot 129: OUT OF 36945 PAGES); the 1.2 MB floppy: 616 (floppy
+    # 210691D04-XX-01D, boot 129: OUT OF 616 PAGES).
+    ndfs = new_smd75()
+    assert ndfs.get_capacity_pages() == 36945
+    assert ndfs.total_pages == 38400
+    floppy = NdfsFileSystem(create_image(ImageCreationOptions(
+        template=ImageTemplate.Floppy12MB, directory_name="FLOP")))
+    assert floppy.get_capacity_pages() == 616
+
+
 def used_of(ndfs, name):
     return next(u.pages_used for u in ndfs.get_users() if u.user_name == name)
 

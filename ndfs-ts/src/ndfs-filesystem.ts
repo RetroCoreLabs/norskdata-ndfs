@@ -982,6 +982,15 @@ export class NdfsFileSystem {
   }
 
   /** The longest run of free pages, as DIRECTORY-STATISTICS prints it. */
+  /**
+   * The directory's size as DIRECTORY-STATISTICS prints it (OUT OF n PAGES): the capacity the free
+   * counts look at (the Extended Info Block's pages available, clamped to the image, or the whole
+   * image when there is none, a floppy).
+   */
+  getCapacityPages(): number {
+    return this.bitFile.capacity();
+  }
+
   getLargestFreeRun(): number {
     return this.bitFile.largestFreeRun();
   }

@@ -77,6 +77,12 @@ uint32_t ndfs_bf_count_free(const ndfs_bit_file_t *bf);
  * when it is 0). Pages of the image past the capacity are not counted. NDInsight
  * tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md.
  */
+/**
+ * The pages DIRECTORY-STATISTICS looks at: 0 .. capacity-1, capacity = alloc_ceiling clamped to the
+ * bitmap, or the whole bitmap when no ceiling is set. 0 for NULL.
+ */
+uint32_t ndfs_bf_capacity(const ndfs_bit_file_t *bf);
+
 uint32_t ndfs_bf_count_free_in_capacity(const ndfs_bit_file_t *bf);
 
 /**

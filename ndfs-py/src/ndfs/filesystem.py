@@ -769,6 +769,12 @@ class NdfsFileSystem:
         # 19382, not the whole image's 20836). NDInsight tools/sintran-segment-carver/versions/L-VSX-500/re/file-system-s3fs/routines/141531-DIRST/README.md
         return self._bit_file.count_free_in_capacity()
 
+    def get_capacity_pages(self) -> int:
+        """The directory's size as DIRECTORY-STATISTICS prints it (OUT OF n PAGES): the capacity the
+        free counts look at (the Extended Info Block's pages available, clamped to the image, or
+        the whole image when there is none, a floppy)."""
+        return self._bit_file.capacity()
+
     def get_largest_free_run(self) -> int:
         """The longest run of free pages, as DIRECTORY-STATISTICS prints it."""
         return self._bit_file.largest_free_run()

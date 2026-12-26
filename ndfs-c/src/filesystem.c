@@ -4124,6 +4124,14 @@ ndfs_error_t ndfs_get_free_pages(const ndfs_filesystem_t *fs, uint32_t *out)
     return NDFS_OK;
 }
 
+ndfs_error_t ndfs_get_capacity_pages(const ndfs_filesystem_t *fs, uint32_t *out)
+{
+    if (!fs || !out)
+        return NDFS_ERR_NULL_PTR;
+    *out = ndfs_bf_capacity(&fs->bit_file);
+    return NDFS_OK;
+}
+
 ndfs_error_t ndfs_get_largest_free_run(const ndfs_filesystem_t *fs, uint32_t *out)
 {
     if (!fs || !out)

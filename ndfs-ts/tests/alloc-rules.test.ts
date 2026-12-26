@@ -138,6 +138,21 @@ function entryOf(fs: NdfsFileSystem, name: string) {
   return fs.getObjectEntries().find((e) => e.objectName === name.split(':')[0])!;
 }
 
+// The directory's size as DIRECTORY-STATISTICS prints it (OUT OF n PAGES): the capacity the free
+// counts look at, the Extended Info Block's pages available clamped to the image, or the whole
+// image when there is none (a floppy). The SMD 75MB template: capacity 36945 in an image of 38400
+// pages (the lane-2 pack, boot 129: OUT OF 36945 PAGES); the 1.2 MB floppy: 616 (floppy
+// 210691D04-XX-01D, boot 129: OUT OF 616 PAGES).
+describe('capacity pages', () => {
+  it('is the directory size the free counts look at', () => {
+    const fs = newSmd75();
+    expect(fs.getCapacityPages()).toBe(36945);
+    expect(fs.totalPages).toBe(38400);
+    const floppy = NdfsFileSystem.createImage({ template: ImageTemplate.Floppy12MB, directoryName: 'FLOP' });
+    expect(floppy.getCapacityPages()).toBe(616);
+  });
+});
+
 describe('file system placement', () => {
   it('contiguous files stack downward from the directory size', () => {
     const fs = newSmd75();
