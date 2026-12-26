@@ -159,6 +159,40 @@ static int test_reading_without_a_type_still_finds_the_file(void)
     return 0;
 }
 
+static int test_rename_onto_a_name_in_use_is_refused(void)
+{
+    ndfs_filesystem_t *fs = new_floppy();
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(put(fs, "SYSTEM/AAA:LIST", "list"));
+    TEST_ASSERT_OK(put(fs, "SYSTEM/BBB:LIST", "other"));
+    TEST_ASSERT_EQUAL(NDFS_ERR_ALREADY_EXISTS, ndfs_rename(fs, "SYSTEM/BBB:LIST", "SYSTEM/aaa:list"));
+    TEST_ASSERT(holds(fs, "AAA", "LIST", "list"));
+    TEST_ASSERT(holds(fs, "BBB", "LIST", "other"));
+
+    /* A name is cut at 16 characters, so the name that is stored is the one that counts. */
+    TEST_ASSERT_OK(put(fs, "SYSTEM/ABCDEFGHIJKLMNOP:LIST", "long"));
+    TEST_ASSERT_EQUAL(NDFS_ERR_ALREADY_EXISTS,
+                      ndfs_rename(fs, "SYSTEM/BBB:LIST", "SYSTEM/ABCDEFGHIJKLMNOPQ:LIST"));
+    TEST_ASSERT_EQUAL(3, file_count(fs));
+    ndfs_close(fs);
+    return 0;
+}
+
+static int test_rename_to_a_free_name_type_or_itself_is_done(void)
+{
+    ndfs_filesystem_t *fs = new_floppy();
+    TEST_ASSERT_NOT_NULL(fs);
+    TEST_ASSERT_OK(put(fs, "SYSTEM/AAA:LIST", "list"));
+    TEST_ASSERT_OK(put(fs, "SYSTEM/BBB:LIST", "other"));
+    TEST_ASSERT_OK(ndfs_rename(fs, "SYSTEM/BBB:LIST", "SYSTEM/BBB:LIST"));
+    TEST_ASSERT_OK(ndfs_rename(fs, "SYSTEM/BBB:LIST", "SYSTEM/AAA:MODE"));
+    TEST_ASSERT_OK(ndfs_rename(fs, "SYSTEM/AAA:MODE", "SYSTEM/AAA"));
+    TEST_ASSERT(holds(fs, "AAA", "LIST", "list"));
+    TEST_ASSERT(holds(fs, "AAA", "", "other"));
+    ndfs_close(fs);
+    return 0;
+}
+
 void run_same_name_different_type_tests(void);
 
 void run_same_name_different_type_tests(void)
@@ -169,4 +203,6 @@ void run_same_name_different_type_tests(void)
     RUN_TEST(test_contiguous_file_does_not_collide_with_another_type);
     RUN_TEST(test_a_name_without_a_type_is_a_file_of_its_own);
     RUN_TEST(test_reading_without_a_type_still_finds_the_file);
+    RUN_TEST(test_rename_onto_a_name_in_use_is_refused);
+    RUN_TEST(test_rename_to_a_free_name_type_or_itself_is_done);
 }

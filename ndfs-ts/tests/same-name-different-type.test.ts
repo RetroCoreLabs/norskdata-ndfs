@@ -164,4 +164,32 @@ describe('same name, different type', () => {
     fs.writeFile('SYSTEM/AAA:LIST', filled(0x4c, 4));
     expect(fs.readFile('SYSTEM/AAA')).toEqual(filled(0x4c, 4));
   });
+
+  it('refuses a rename onto a name in use', () => {
+    const fs = makeFs();
+    fs.writeFile('SYSTEM/AAA:LIST', filled(0x4c, 4));
+    fs.writeFile('SYSTEM/BBB:LIST', filled(0x4f, 5));
+    expect(() => fs.rename('SYSTEM/BBB:LIST', 'SYSTEM/aaa:list')).toThrow('already exists');
+    expect(fs.readFile('SYSTEM/AAA:LIST')).toEqual(filled(0x4c, 4));
+    expect(fs.readFile('SYSTEM/BBB:LIST')).toEqual(filled(0x4f, 5));
+
+    // A name is cut at 16 characters, so the name that is stored is the one that counts.
+    fs.writeFile('SYSTEM/ABCDEFGHIJKLMNOP:LIST', filled(0x41, 6));
+    expect(() => fs.rename('SYSTEM/BBB:LIST', 'SYSTEM/ABCDEFGHIJKLMNOPQ:LIST')).toThrow(
+      'already exists',
+    );
+    expect(fs.getObjectEntries().length).toBe(3);
+  });
+
+  it('renames to a free name, another type or itself', () => {
+    const fs = makeFs();
+    fs.writeFile('SYSTEM/AAA:LIST', filled(0x4c, 4));
+    fs.writeFile('SYSTEM/BBB:LIST', filled(0x4f, 5));
+    fs.rename('SYSTEM/BBB:LIST', 'SYSTEM/BBB:LIST');
+    fs.rename('SYSTEM/BBB:LIST', 'SYSTEM/AAA:MODE');
+    fs.rename('SYSTEM/AAA:MODE', 'SYSTEM/AAA');
+    expect(entriesNamed(fs, 'AAA')).toEqual([['', 5], ['LIST', 4]]);
+    expect(fs.readFile('SYSTEM/AAA:LIST')).toEqual(filled(0x4c, 4));
+    expect(fs.readFile('SYSTEM/AAA')).toEqual(filled(0x4f, 5));
+  });
 });

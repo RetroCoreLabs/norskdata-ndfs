@@ -13,6 +13,11 @@ All notable changes to the NDFS libraries (`ndfs-c`, `ndfs-py`, `ndfs-ts`, `ndto
 * `ndtool --put` asks before overwriting only when a file is overwritten, and `edit` in the shell
   writes back to the file it read when the type was left out.
 
+### Fixed - a rename to a name in use is refused (all three ports and ndtool)
+
+* It went through before and left two files with the same name and type, of which only one could be
+  reached. C returns `NDFS_ERR_ALREADY_EXISTS`, Python raises `FileExistsError`, TypeScript throws.
+
 ## Unreleased - 2026-12-02
 
 ### Changed - the date rule of new files (all three ports and ndtool)

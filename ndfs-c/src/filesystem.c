@@ -3154,6 +3154,7 @@ ndfs_error_t ndfs_rename(ndfs_filesystem_t *fs,
     char obj_name[NDFS_NAME_MAX + 1];
     char file_type[NDFS_TYPE_MAX + 1];
     size_t nlen, tlen;
+    size_t i;
 
     if (!fs || !old_path || !new_path) return NDFS_ERR_NULL_PTR;
     if (fs->read_only) return NDFS_ERR_READ_ONLY;
@@ -3166,6 +3167,19 @@ ndfs_error_t ndfs_rename(ndfs_filesystem_t *fs,
                file_type, sizeof(file_type));
 
     if (obj_name[0] == '\0') return NDFS_ERR_INVALID_ARG;
+
+    /* Two files with one name and type: only the first of them can be reached by its path. */
+    for (i = 0; i < fs->object_count; i++)
+    {
+        const ndfs_object_entry_t *o = &fs->objects[i];
+
+        if ((int)i != idx && o->user_index == fs->objects[idx].user_index &&
+            strcasecmp_port(o->object_name, obj_name) == 0 &&
+            strcasecmp_port(o->type, file_type) == 0)
+        {
+            return NDFS_ERR_ALREADY_EXISTS;
+        }
+    }
 
     nlen = strlen(obj_name);
     if (nlen > NDFS_NAME_MAX) nlen = NDFS_NAME_MAX;

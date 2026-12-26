@@ -425,7 +425,11 @@ class NdfsFileSystem:
         self._persist_master_block()
 
     def rename(self, old_path: str, new_path: str) -> None:
-        """Rename a file."""
+        """Rename a file. The file stays with its user.
+
+        Raises FileExistsError when the user has another file with the new
+        name and type: only one of the two could be reached by its path.
+        """
         self._ensure_writable()
 
         obj = self._find_object(old_path)
@@ -436,8 +440,15 @@ class NdfsFileSystem:
         if not object_name:
             raise ValueError("Invalid new path")
 
-        obj.object_name = object_name.upper()[:NDFS_NAME_MAX]
-        obj.type = file_type.upper()[:NDFS_TYPE_MAX]
+        # Compared as it will be stored, so after the cut.
+        object_name = object_name.upper()[:NDFS_NAME_MAX]
+        file_type = file_type.upper()[:NDFS_TYPE_MAX]
+        other = self._object_file.find_object(object_name, obj.user_name, file_type)
+        if other is not None and other is not obj:
+            raise FileExistsError(f"File already exists: {new_path}")
+
+        obj.object_name = object_name
+        obj.type = file_type
         # Rename touches only this file's object entry.
         self._write_object_page(obj.object_index)
 

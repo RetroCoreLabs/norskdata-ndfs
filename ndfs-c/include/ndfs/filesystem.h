@@ -276,7 +276,11 @@ ndfs_error_t ndfs_write_file_full(ndfs_filesystem_t *fs,
  */
 ndfs_error_t ndfs_delete_file(ndfs_filesystem_t *fs, const char *path);
 
-/** Rename a file. */
+/**
+ * Rename a file. The file stays with its user; a user in new_path is not used.
+ * @return NDFS_OK, NDFS_ERR_NOT_FOUND, or NDFS_ERR_ALREADY_EXISTS when the user has another file
+ *         with the new name and type (compared as stored: 16 and 4 characters).
+ */
 ndfs_error_t ndfs_rename(ndfs_filesystem_t *fs,
                          const char *old_path,
                          const char *new_path);

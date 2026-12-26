@@ -116,6 +116,34 @@ def test_reading_without_a_type_still_finds_the_file():
     assert fs.read_file("SYSTEM/AAA") == b"list"
 
 
+def test_rename_onto_a_name_in_use_is_refused():
+    fs = make_fs()
+    fs.write_file("SYSTEM/AAA:LIST", b"list")
+    fs.write_file("SYSTEM/BBB:LIST", b"other")
+    with pytest.raises(FileExistsError):
+        fs.rename("SYSTEM/BBB:LIST", "SYSTEM/aaa:list")
+    assert fs.read_file("SYSTEM/AAA:LIST") == b"list"
+    assert fs.read_file("SYSTEM/BBB:LIST") == b"other"
+
+    # A name is cut at 16 characters, so the name that is stored is the one that counts.
+    fs.write_file("SYSTEM/ABCDEFGHIJKLMNOP:LIST", b"long")
+    with pytest.raises(FileExistsError):
+        fs.rename("SYSTEM/BBB:LIST", "SYSTEM/ABCDEFGHIJKLMNOPQ:LIST")
+    assert len(fs.get_object_entries()) == 3
+
+
+def test_rename_to_a_free_name_type_or_itself_is_done():
+    fs = make_fs()
+    fs.write_file("SYSTEM/AAA:LIST", b"list")
+    fs.write_file("SYSTEM/BBB:LIST", b"other")
+    fs.rename("SYSTEM/BBB:LIST", "SYSTEM/BBB:LIST")
+    fs.rename("SYSTEM/BBB:LIST", "SYSTEM/AAA:MODE")
+    fs.rename("SYSTEM/AAA:MODE", "SYSTEM/AAA")
+    assert entries_named(fs, "AAA") == [("", 5), ("LIST", 4)]
+    assert fs.read_file("SYSTEM/AAA:LIST") == b"list"
+    assert fs.read_file("SYSTEM/AAA") == b"other"
+
+
 def test_the_real_world_case_from_the_tcp_ip_kit():
     """The exact shape that lost two mode files on a real install."""
     fs = make_fs()

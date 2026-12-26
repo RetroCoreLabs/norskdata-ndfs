@@ -421,8 +421,15 @@ export class NdfsFileSystem {
     const { objectName, fileType } = this.parsePath(newPath);
     if (!objectName) throw new Error('Invalid new path');
 
-    obj.objectName = objectName.toUpperCase().substring(0, NDFS_NAME_MAX);
-    obj.type = fileType.toUpperCase().substring(0, NDFS_TYPE_MAX);
+    // Two files with one name and type: only one of them could be reached by
+    // its path. Compared as it will be stored, so after the cut.
+    const newName = objectName.toUpperCase().substring(0, NDFS_NAME_MAX);
+    const newType = fileType.toUpperCase().substring(0, NDFS_TYPE_MAX);
+    const other = this.objectFile.findObject(newName, obj.userName, newType);
+    if (other && other !== obj) throw new Error(`File already exists: ${newPath}`);
+
+    obj.objectName = newName;
+    obj.type = newType;
     // Rename touches only this file's object entry.
     this.writeObjectPage(obj.objectIndex);
   }
