@@ -32,6 +32,7 @@ extern void run_alloc_rules_tests(void);
 extern void run_open_file_tests(void);
 extern void run_object_update_tests(void);
 extern void run_file_access_tests(void);
+extern void run_same_name_different_type_tests(void);
 extern void run_contiguous_file_tests(void);
 extern void run_xat_tests(void);
 extern void run_xat_copy_tests(void);
@@ -78,6 +79,7 @@ int main(void)
     run_open_file_tests();
     run_object_update_tests();
     run_file_access_tests();
+    run_same_name_different_type_tests();
 
     TEST_SUITE_REPORT();
 

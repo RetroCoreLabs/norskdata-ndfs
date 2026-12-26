@@ -169,6 +169,7 @@ static int find_user_by_index(const struct ndfs_filesystem *fs, uint8_t idx);
 static ndfs_error_t take_back_unused(struct ndfs_filesystem *fs, const ndfs_user_entry_t *except,
                                      uint32_t need);
 static int find_object(const struct ndfs_filesystem *fs, const char *path);
+static int find_object_exact(const struct ndfs_filesystem *fs, const char *path);
 static void str_toupper(char *s);
 static ndfs_error_t read_object_data(const struct ndfs_filesystem *fs,
                                      const ndfs_object_entry_t *obj,
@@ -437,51 +438,63 @@ static int find_user_by_index(const struct ndfs_filesystem *fs, uint8_t idx)
     return -1;
 }
 
-static int find_object(const struct ndfs_filesystem *fs, const char *path)
+/* The file with exactly this name and type; no type in the path means a file without a type.
+ * Everything that writes, creates or deletes uses this one: A:TEXT and A are two files, and
+ * taking one for the other destroys it. */
+static int find_object_exact(const struct ndfs_filesystem *fs, const char *path)
 {
     char user_name[NDFS_NAME_MAX + 1];
     char obj_name[NDFS_NAME_MAX + 1];
     char file_type[NDFS_TYPE_MAX + 1];
-    char full_name[NDFS_NAME_MAX + NDFS_TYPE_MAX + 2];
-    char entry_full[NDFS_NAME_MAX + NDFS_TYPE_MAX + 2];
     size_t i;
 
     parse_path(path, user_name, sizeof(user_name),
                obj_name, sizeof(obj_name),
                file_type, sizeof(file_type));
 
-    str_toupper(user_name);
-    str_toupper(obj_name);
-    str_toupper(file_type);
-
-    if (file_type[0] != '\0') {
-        snprintf(full_name, sizeof(full_name), "%s:%s", obj_name, file_type);
-    } else {
-        snprintf(full_name, sizeof(full_name), "%s", obj_name);
-    }
-
-    for (i = 0; i < fs->object_count; i++) {
+    for (i = 0; i < fs->object_count; i++)
+    {
         const ndfs_object_entry_t *o = &fs->objects[i];
 
-        /* Filter by user if specified */
-        if (user_name[0] != '\0' &&
-            strcasecmp_port(o->user_name, user_name) != 0) {
-            continue;
+        if ((user_name[0] == '\0' || strcasecmp_port(o->user_name, user_name) == 0) &&
+            strcasecmp_port(o->object_name, obj_name) == 0 &&
+            strcasecmp_port(o->type, file_type) == 0)
+        {
+            return (int)i;
         }
+    }
+    return -1;
+}
 
-        /* Build entry full name */
-        if (o->type[0] != '\0') {
-            snprintf(entry_full, sizeof(entry_full), "%s:%s",
-                     o->object_name, o->type);
-        } else {
-            snprintf(entry_full, sizeof(entry_full), "%s", o->object_name);
-        }
+/* For reading: the exact file, else, when the path has no type, the first file with the name. */
+static int find_object(const struct ndfs_filesystem *fs, const char *path)
+{
+    char user_name[NDFS_NAME_MAX + 1];
+    char obj_name[NDFS_NAME_MAX + 1];
+    char file_type[NDFS_TYPE_MAX + 1];
+    size_t i;
+    int exact = find_object_exact(fs, path);
 
-        if (strcasecmp_port(entry_full, full_name) == 0) return (int)i;
+    if (exact >= 0)
+    {
+        return exact;
+    }
 
-        /* Also try matching object name only (without type) */
-        if (file_type[0] == '\0' &&
-            strcasecmp_port(o->object_name, obj_name) == 0) {
+    parse_path(path, user_name, sizeof(user_name),
+               obj_name, sizeof(obj_name),
+               file_type, sizeof(file_type));
+    if (file_type[0] != '\0')
+    {
+        return -1;
+    }
+
+    for (i = 0; i < fs->object_count; i++)
+    {
+        const ndfs_object_entry_t *o = &fs->objects[i];
+
+        if ((user_name[0] == '\0' || strcasecmp_port(o->user_name, user_name) == 0) &&
+            strcasecmp_port(o->object_name, obj_name) == 0)
+        {
             return (int)i;
         }
     }
@@ -2793,7 +2806,7 @@ static ndfs_error_t write_file_impl(ndfs_filesystem_t *fs,
     /* 0 for an empty file: no data page and no index block (see allocate_and_write_data). */
 
     /* Check for existing file */
-    existing_idx = find_object(fs, path);
+    existing_idx = find_object_exact(fs, path);
 
     {
         uint32_t new_real_pages =
@@ -2973,7 +2986,7 @@ ndfs_error_t ndfs_create_contiguous_file(ndfs_filesystem_t *fs,
     if (user_slot < 0) return NDFS_ERR_NOT_FOUND;
     user = &fs->users[user_slot];
 
-    if (find_object(fs, path) >= 0) return NDFS_ERR_ALREADY_EXISTS;
+    if (find_object_exact(fs, path) >= 0) return NDFS_ERR_ALREADY_EXISTS;
 
     /* Every page of a contiguous file is real disk, so the whole run is
      * charged to the user's quota at once -- there are no holes to discount,
@@ -3079,7 +3092,7 @@ ndfs_error_t ndfs_delete_file(ndfs_filesystem_t *fs, const char *path)
     if (!fs || !path) return NDFS_ERR_NULL_PTR;
     if (fs->read_only) return NDFS_ERR_READ_ONLY;
 
-    idx = find_object(fs, path);
+    idx = find_object_exact(fs, path);
     if (idx < 0) return NDFS_ERR_NOT_FOUND;
     obj = &fs->objects[idx];
 

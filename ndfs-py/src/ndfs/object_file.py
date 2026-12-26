@@ -88,11 +88,12 @@ class ObjectFile:
         were both lost that way.
 
         file_type=None keeps the old name-only behaviour, for callers that
-        genuinely do not know the type.
+        genuinely do not know the type. An empty file_type is a file without
+        a type: AAA and AAA:LIST are two files.
         """
         name_upper = object_name.upper()
         user_upper = user_name.upper()
-        type_upper = self._normalize_type(file_type) if file_type else None
+        type_upper = self._normalize_type(file_type) if file_type is not None else None
         for entry in self._entries.values():
             if entry.object_name.upper() != name_upper:
                 continue

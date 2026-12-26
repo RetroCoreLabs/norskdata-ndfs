@@ -2,6 +2,17 @@
 
 All notable changes to the NDFS libraries (`ndfs-c`, `ndfs-py`, `ndfs-ts`, `ndtool`).
 
+## Unreleased - 2026-12-26
+
+### Fixed - a path without a type no longer hits a file that has one (all three ports and ndtool)
+
+* With only `A:TEXT` on the disk, writing `A` replaced the contents of `A:TEXT`, deleting `A` deleted
+  it, and making the contiguous file `A` was refused. Now writing, creating and deleting look at the
+  name and the type together, and `A` is a file of its own, as in RetroIO. Reading `A` still finds
+  `A:TEXT` when there is no `A`.
+* `ndtool --put` asks before overwriting only when a file is overwritten, and `edit` in the shell
+  writes back to the file it read when the type was left out.
+
 ## Unreleased - 2026-12-02
 
 ### Changed - the date rule of new files (all three ports and ndtool)

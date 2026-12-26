@@ -266,10 +266,20 @@ static void shell_edit(ndtool_ctx_t *ctx, const char *path)
     struct stat st_before, st_after;
     ndfs_xat_properties_t saved_xat;
     bool has_xat = false;
+    ndfs_file_entry_t found;
+    char found_path[sizeof(found.user_name) + sizeof(found.full_name) + 1];
 
     if (!path) {
         fprintf(stderr, "Usage: edit USER/FILE:TYPE\n");
         return;
+    }
+
+    /* A path without a type finds a file that has one, but writing it back needs the full name:
+     * ndfs_write_file() would otherwise make a second file without a type. */
+    if (ndfs_get_metadata(ctx->fs, path, &found) == NDFS_OK)
+    {
+        snprintf(found_path, sizeof(found_path), "%s/%s", found.user_name, found.full_name);
+        path = found_path;
     }
 
     /* Save XAT properties (status bits) before editing */

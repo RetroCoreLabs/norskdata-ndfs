@@ -73,12 +73,13 @@ export class ObjectFile {
    * lost that way.
    *
    * Omitting fileType keeps the old name-only behaviour, for callers that
-   * genuinely do not know the type.
+   * genuinely do not know the type. An empty fileType is a file without a
+   * type: AAA and AAA:LIST are two files.
    */
   findObject(objectName: string, userName: string, fileType?: string): ObjectEntry | null {
     const nameUpper = objectName.toUpperCase();
     const userUpper = userName.toUpperCase();
-    const typeUpper = fileType ? ObjectFile.normalizeType(fileType) : null;
+    const typeUpper = fileType !== undefined ? ObjectFile.normalizeType(fileType) : null;
     const iter = this.entries.values();
     let next = iter.next();
     while (!next.done) {

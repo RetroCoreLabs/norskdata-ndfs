@@ -141,4 +141,27 @@ describe('same name, different type', () => {
       ['INTL', 7149],
     ]);
   });
+
+  it('keeps a name without a type as a file of its own', () => {
+    const fs = makeFs();
+    fs.writeFile('SYSTEM/AAA:LIST', filled(0x4c, 4));
+    fs.writeFile('SYSTEM/AAA', filled(0x4e, 5));
+    expect(entriesNamed(fs, 'AAA')).toEqual([['', 5], ['LIST', 4]]);
+    expect(fs.readFile('SYSTEM/AAA')).toEqual(filled(0x4e, 5));
+    expect(fs.readFile('SYSTEM/AAA:LIST')).toEqual(filled(0x4c, 4));
+
+    fs.deleteFile('SYSTEM/AAA');
+    expect(entriesNamed(fs, 'AAA')).toEqual([['LIST', 4]]);
+    expect(() => fs.deleteFile('SYSTEM/AAA')).toThrow('File not found');
+    expect(entriesNamed(fs, 'AAA')).toEqual([['LIST', 4]]);
+
+    fs.createContiguousFile('SYSTEM/AAA', 2);
+    expect(fs.readFile('SYSTEM/AAA:LIST')).toEqual(filled(0x4c, 4));
+  });
+
+  it('still finds the file when reading without a type', () => {
+    const fs = makeFs();
+    fs.writeFile('SYSTEM/AAA:LIST', filled(0x4c, 4));
+    expect(fs.readFile('SYSTEM/AAA')).toEqual(filled(0x4c, 4));
+  });
 });

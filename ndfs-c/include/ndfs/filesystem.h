@@ -166,7 +166,8 @@ typedef struct {
 
 /**
  * Write (create or overwrite) a file. Every logical page is allocated a real
- * disk block, including pages that are entirely zero.
+ * disk block, including pages that are entirely zero. Only a file with exactly
+ * this name and type is overwritten: "NAME" and "NAME:TEXT" are two files.
  * @param path       "USERNAME/FILENAME:TYPE" or "FILENAME:TYPE"
  * @param file_data  The raw bytes to write.
  * @param file_size  Number of bytes.
@@ -268,7 +269,11 @@ ndfs_error_t ndfs_write_file_full(ndfs_filesystem_t *fs,
                                   const ndfs_hole_list_t *holes,
                                   const uint16_t *access_bits);
 
-/** Delete a file. */
+/**
+ * Delete a file. The path names the file with its type: "USER/NAME" is the file without a type,
+ * never "USER/NAME:TEXT".
+ * @return NDFS_OK, or NDFS_ERR_NOT_FOUND when no file has exactly that name and type.
+ */
 ndfs_error_t ndfs_delete_file(ndfs_filesystem_t *fs, const char *path);
 
 /** Rename a file. */

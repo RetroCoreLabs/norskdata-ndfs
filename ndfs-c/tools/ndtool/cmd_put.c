@@ -44,6 +44,26 @@ static void build_dest_path(const char *dest_user, const char *local_path,
     snprintf(out, out_len, "%s/%s", dest_user, ndfs_name);
 }
 
+/* True when writing to this path overwrites a file. ndfs_file_exists() also says yes for "NAME" when
+ * only "NAME:TEXT" is there, and that file is left alone by the write. */
+static bool will_overwrite(const ndtool_ctx_t *ctx, const char *ndfs_path)
+{
+    ndfs_file_entry_t found;
+    const char *slash = strrchr(ndfs_path, '/');
+    const char *file_part = slash ? slash + 1 : ndfs_path;
+    const char *mark = strchr(file_part, ':');
+
+    if (ndfs_get_metadata(ctx->fs, ndfs_path, &found) != NDFS_OK)
+    {
+        return false;
+    }
+    if (!mark)
+    {
+        mark = strrchr(file_part, '.');
+    }
+    return found.type[0] == '\0' || (mark && mark[1] != '\0');
+}
+
 /* Copy a single host file to an explicit NDFS path. Does NOT save the image;
  * the caller saves once after the batch. Returns 0 on success/skip, -1 on
  * error. */
@@ -62,7 +82,7 @@ static int put_one_file(ndtool_ctx_t *ctx, const char *local_path,
     }
 
     /* Collision handling against the image. */
-    ndfs_file_exists(ctx->fs, ndfs_path, &exists);
+    exists = will_overwrite(ctx, ndfs_path);
 
     if (ctx->dry_run) {
         const char *act = !exists ? "create"

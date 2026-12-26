@@ -376,10 +376,13 @@ class NdfsFileSystem:
         # metadata writes (object page, owner user page, bitmap).
 
     def delete_file(self, path: str) -> None:
-        """Delete a file."""
+        """Delete the file with exactly this name and type.
+
+        "USER/NAME" is the file without a type, never "USER/NAME:TEXT".
+        """
         self._ensure_writable()
 
-        obj = self._find_object(path)
+        obj = self._find_object_exact(path)
         if obj is None:
             raise FileNotFoundError(f"File not found: {path}")
 
@@ -2686,25 +2689,35 @@ class NdfsFileSystem:
             return
         self._write_page(data_block, self._object_file.to_data_page(page_index))
 
-    def _find_object(self, path: str) -> Optional[ObjectEntry]:
-        """Find an object entry by path."""
+    def _find_object_exact(self, path: str) -> Optional[ObjectEntry]:
+        """The file with exactly this name and type; no type in the path
+        means a file without a type. Deleting uses this one: AAA:LIST and AAA
+        are two files, and taking one for the other destroys it.
+        """
         user_name, object_name, file_type = self._parse_path(path)
-        if file_type:
-            search_name = f"{object_name}:{file_type}"
-        else:
-            search_name = object_name
-
-        objects = self._object_file.get_objects()
-        for i in range(len(objects)):
-            o = objects[i]
+        for o in self._object_file.get_objects():
             if user_name and o.user_name.upper() != user_name.upper():
                 continue
-
-            full_name = f"{o.object_name}:{o.type}" if o.type else o.object_name
-            if full_name.upper() == search_name.upper():
+            if (o.object_name.upper() == object_name.upper()
+                    and o.type.upper() == file_type.upper()):
                 return o
-            # Also try matching object name only (without type)
-            if not file_type and o.object_name.upper() == object_name.upper():
+        return None
+
+    def _find_object(self, path: str) -> Optional[ObjectEntry]:
+        """For reading: the exact file, else, when the path has no type, the
+        first file with the name.
+        """
+        exact = self._find_object_exact(path)
+        if exact is not None:
+            return exact
+
+        user_name, object_name, file_type = self._parse_path(path)
+        if file_type:
+            return None
+        for o in self._object_file.get_objects():
+            if user_name and o.user_name.upper() != user_name.upper():
+                continue
+            if o.object_name.upper() == object_name.upper():
                 return o
         return None
 

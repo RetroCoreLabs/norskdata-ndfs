@@ -374,7 +374,8 @@ export class NdfsFileSystem {
   deleteFile(path: string): void {
     this.ensureWritable();
 
-    const obj = this.findObject(path);
+    // "USER/NAME" is the file without a type, never "USER/NAME:TEXT".
+    const obj = this.findObjectExact(path);
     if (!obj) throw new Error(`File not found: ${path}`);
 
     // An open file is not deleted: SINTRAN's DLOBJ (S3FS 064146B) reads the entry first and, when its current open
@@ -2620,22 +2621,38 @@ export class NdfsFileSystem {
   }
 
   private findObject(path: string): ObjectEntry | null {
-    const { userName, objectName, fileType } = this.parsePath(path);
-    const searchName = objectName
-      ? fileType
-        ? `${objectName}:${fileType}`
-        : objectName
-      : '';
+    const exact = this.findObjectExact(path);
+    if (exact) return exact;
 
+    // For reading: a path without a type finds the first file with the name.
+    const { userName, objectName, fileType } = this.parsePath(path);
+    if (fileType) return null;
     const objects = this.objectFile.getObjects();
     for (let i = 0; i < objects.length; i++) {
       const o = objects[i];
       if (userName && o.userName.toUpperCase() !== userName.toUpperCase()) continue;
+      if (o.objectName.toUpperCase() === objectName.toUpperCase()) return o;
+    }
+    return null;
+  }
 
-      const fullName = o.type ? `${o.objectName}:${o.type}` : o.objectName;
-      if (fullName.toUpperCase() === searchName.toUpperCase()) return o;
-      // Also try matching object name only (without type)
-      if (!fileType && o.objectName.toUpperCase() === objectName.toUpperCase()) return o;
+  /**
+   * The file with exactly this name and type; no type in the path means a file
+   * without a type. Deleting uses this one: AAA:LIST and AAA are two files,
+   * and taking one for the other destroys it.
+   */
+  private findObjectExact(path: string): ObjectEntry | null {
+    const { userName, objectName, fileType } = this.parsePath(path);
+    const objects = this.objectFile.getObjects();
+    for (let i = 0; i < objects.length; i++) {
+      const o = objects[i];
+      if (userName && o.userName.toUpperCase() !== userName.toUpperCase()) continue;
+      if (
+        o.objectName.toUpperCase() === objectName.toUpperCase() &&
+        o.type.toUpperCase() === fileType.toUpperCase()
+      ) {
+        return o;
+      }
     }
     return null;
   }

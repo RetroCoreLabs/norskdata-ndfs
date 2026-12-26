@@ -92,6 +92,30 @@ def test_contiguous_file_does_not_collide_with_another_type():
         fs.create_contiguous_file("SYSTEM/BBB:DATA", 2)
 
 
+def test_a_name_without_a_type_is_a_file_of_its_own():
+    fs = make_fs()
+    fs.write_file("SYSTEM/AAA:LIST", b"list")
+    fs.write_file("SYSTEM/AAA", b"none!")
+    assert entries_named(fs, "AAA") == [("", 5), ("LIST", 4)]
+    assert fs.read_file("SYSTEM/AAA") == b"none!"
+    assert fs.read_file("SYSTEM/AAA:LIST") == b"list"
+
+    fs.delete_file("SYSTEM/AAA")
+    assert entries_named(fs, "AAA") == [("LIST", 4)]
+    with pytest.raises(FileNotFoundError):
+        fs.delete_file("SYSTEM/AAA")
+    assert entries_named(fs, "AAA") == [("LIST", 4)]
+
+    fs.create_contiguous_file("SYSTEM/AAA", 2)
+    assert fs.read_file("SYSTEM/AAA:LIST") == b"list"
+
+
+def test_reading_without_a_type_still_finds_the_file():
+    fs = make_fs()
+    fs.write_file("SYSTEM/AAA:LIST", b"list")
+    assert fs.read_file("SYSTEM/AAA") == b"list"
+
+
 def test_the_real_world_case_from_the_tcp_ip_kit():
     """The exact shape that lost two mode files on a real install."""
     fs = make_fs()
