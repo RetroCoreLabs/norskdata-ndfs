@@ -35,6 +35,7 @@ import {
   ObjectBlockCollisionError,
   ObjectBlockLimitError,
   ObjectBlocksInUseError,
+  PastStoredPagesError,
   QuotaError,
 } from './errors.js';
 import * as sintran from './sintran.js';
@@ -1569,11 +1570,16 @@ export class NdfsFileSystem {
     }
 
     // bytesInFile comes from the image and is used as an allocation size, so a damaged
-    // or hostile entry could ask for up to 4 GB. Check it against what the pointer type
-    // can hold: contiguous = its page count, indexed = one index block (512 pages),
-    // sub-indexed = 512 index blocks of 512 pages.
+    // or hostile entry could ask for up to 4 GB (the guard of commit 418253b, which
+    // stays). Check it against what the pointer type can address: indexed = one index
+    // block (512 pages), sub-indexed = 512 index blocks of 512 pages.
+    // A contiguous file is limited as an indexed one, NOT by its own page count: real
+    // SINTRAN keeps a contiguous file whose BYTES IN FILE is more than its run holds
+    // (COBOL-500-H00:DSEG on floppy 10177H00-1S, 43 pages and 343997 bytes, copied and
+    // used in lane 2 boot 697, 2026-12-28). Only its run is ever read; reading past it
+    // throws PastStoredPagesError, since what SINTRAN gives there is not measured.
     let maxPages = 0;
-    if (obj.filePointer.type === PointerType.Contiguous) maxPages = obj.pagesInFile;
+    if (obj.filePointer.type === PointerType.Contiguous) maxPages = MAX_OBJECT_FILE_POINTERS;
     else if (obj.filePointer.type === PointerType.Indexed) maxPages = MAX_OBJECT_FILE_POINTERS;
     else if (obj.filePointer.type === PointerType.SubIndexed) {
       maxPages = MAX_OBJECT_FILE_POINTERS * MAX_OBJECT_FILE_POINTERS;
@@ -1581,6 +1587,12 @@ export class NdfsFileSystem {
     if (obj.bytesInFile > maxPages * NDFS_PAGE_SIZE) {
       throw new Error(
         `Corrupt object entry: ${obj.bytesInFile} bytes in file does not fit its file pointer`,
+      );
+    }
+    if (obj.filePointer.type === PointerType.Contiguous && obj.bytesInFile > obj.pagesInFile * NDFS_PAGE_SIZE) {
+      throw new PastStoredPagesError(
+        `${obj.bytesInFile} bytes in file is past the ${obj.pagesInFile} pages its contiguous run holds; ` +
+          'what SINTRAN gives past the run is not measured',
       );
     }
 

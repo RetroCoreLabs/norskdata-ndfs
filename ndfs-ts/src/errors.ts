@@ -129,6 +129,14 @@ function buildMessage(
 export class ObjectBlocksInUseError extends NdfsError {}
 
 /**
+ * A read of a contiguous file past the pages its run holds, below its BYTES IN FILE.
+ * Real SINTRAN keeps such files (COBOL-500-H00:DSEG on floppy 10177H00-1S, 43 pages and
+ * 343997 bytes; lane 2 boot 697), but what it gives a program that reads past the run is
+ * not measured, so the read is refused by name instead of being given invented bytes.
+ */
+export class PastStoredPagesError extends NdfsError {}
+
+/**
  * A file cannot be deleted while it is open.
  *
  * SINTRAN's DLOBJ (S3FS 064146B) refuses with error 105B when the entry's current open count (bytes 36-37) is not 0,

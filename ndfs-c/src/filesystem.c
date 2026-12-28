@@ -874,17 +874,27 @@ static ndfs_error_t read_subindexed_data(const struct ndfs_filesystem *fs,
     return NDFS_OK;
 }
 
-/* The most bytes a file of this pointer type can hold. bytes_in_file comes from the
+/* The most bytes a file of this pointer type may claim. bytes_in_file comes from the
  * image, so it is checked against this before it is used as an allocation size: a
- * damaged or hostile entry can claim up to 4 GB. Contiguous files are limited by
- * their page count, indexed files by one index block (512 pages), sub-indexed
- * files by 512 index blocks of 512 pages. */
+ * damaged or hostile entry can claim up to 4 GB (the guard of commit 418253b, which
+ * stays). Indexed files are limited by one index block (512 pages), sub-indexed
+ * files by 512 index blocks of 512 pages.
+ *
+ * Contiguous files are limited the same way as an indexed file, NOT by their own page
+ * count. Real SINTRAN keeps a contiguous file whose BYTES IN FILE is more than its run
+ * holds: COBOL-500-H00:DSEG on floppy 10177H00-1S (md5 687fb0375b19b9badbe05ef29e49be86)
+ * is 43 pages from page 22 with BYTES IN FILE 343997, and lane 2 boot 697 (2026-12-28)
+ * copied it with COPY-DOMAIN, defined it and started the compiler from it. Its copy is
+ * the run's 43 pages, byte for byte, with BYTES IN FILE still 343997. Until that
+ * measurement such an entry was refused here as corrupt. Only the run's own pages are
+ * ever read; a read past them is refused by name (NDFS_ERR_PAST_STORED_PAGES), as what
+ * SINTRAN gives for those bytes is not measured. */
 static uint64_t max_object_bytes(const ndfs_object_entry_t *obj)
 {
     uint64_t pages;
 
     switch (obj->file_pointer.type) {
-        case NDFS_PTR_CONTIGUOUS: pages = obj->pages_in_file; break;
+        case NDFS_PTR_CONTIGUOUS: pages = NDFS_MAX_OBJECT_FILE_PTRS; break;
         case NDFS_PTR_INDEXED:    pages = NDFS_MAX_OBJECT_FILE_PTRS; break;
         case NDFS_PTR_SUBINDEXED: pages = (uint64_t)NDFS_MAX_OBJECT_FILE_PTRS * NDFS_MAX_OBJECT_FILE_PTRS; break;
         default:                  pages = 0; break;
@@ -905,6 +915,11 @@ static ndfs_error_t read_object_data(const struct ndfs_filesystem *fs,
     }
 
     if ((uint64_t)obj->bytes_in_file > max_object_bytes(obj)) return NDFS_ERR_CORRUPT;
+    /* A whole-file read of a contiguous file longer than its run would have to give bytes
+     * that are on no page of the file: not measured on SINTRAN (see max_object_bytes). */
+    if (obj->file_pointer.type == NDFS_PTR_CONTIGUOUS &&
+        (uint64_t)obj->bytes_in_file > (uint64_t)obj->pages_in_file * NDFS_PAGE_SIZE)
+        return NDFS_ERR_PAST_STORED_PAGES;
 
     result = (uint8_t *)calloc(obj->bytes_in_file, 1);
     if (!result) return NDFS_ERR_ALLOC;
@@ -5806,6 +5821,8 @@ const char *ndfs_strerror(ndfs_error_t err)
         case NDFS_ERR_QUOTA:        return "User's reserved pages are used up";
         case NDFS_ERR_OTHER_DIRECTORY:
             return "The user is in another directory and no name was given";
+        case NDFS_ERR_PAST_STORED_PAGES:
+            return "Read past the pages a contiguous file holds (not measured on SINTRAN)";
         default:                    return "Unknown error";
     }
 }
@@ -5923,8 +5940,14 @@ ndfs_error_t ndfs_file_pread(ndfs_file_t *f, uint64_t offset, void *buf, size_t 
         const uint32_t page = (uint32_t)(at / NDFS_PAGE_SIZE);
         const size_t in_page = (size_t)(at % NDFS_PAGE_SIZE);
         size_t n = NDFS_PAGE_SIZE - in_page;
-        const int64_t block = file_page_block(f->fs, obj, page);
+        int64_t block;
         if (n > len - done) n = len - done;
+        /* Past the run of a contiguous file but below its BYTES IN FILE: no page holds
+         * these bytes, and what SINTRAN gives for them is not measured (see
+         * max_object_bytes). Refused by name; *got keeps the bytes read before. */
+        if (obj->file_pointer.type == NDFS_PTR_CONTIGUOUS && page >= obj->pages_in_file)
+            return NDFS_ERR_PAST_STORED_PAGES;
+        block = file_page_block(f->fs, obj, page);
         if (block < 0) return NDFS_ERR_CORRUPT;
         if (block == 0) {
             memset(dst + done, 0, n);

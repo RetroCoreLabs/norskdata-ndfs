@@ -401,6 +401,19 @@ For each divergence the matrix surfaces:
   ts: 316/316 (+3, commit `f869e8a`).
 
 ### Open (tracked, lower priority)
+- ☐ **A read past the run of a contiguous file that claims more bytes than its run
+  holds is refused, not answered** (C, py, ts; 2026-12-28). Real SINTRAN keeps
+  such a file: COBOL-500-H00:DSEG on floppy 10177H00-1S (md5
+  `687fb0375b19b9badbe05ef29e49be86`) is contiguous, 43 pages from page 22, with
+  BYTES IN FILE 343997, and lane 2 boot 697 copied it (COPY-DOMAIN), defined it as
+  a standard domain and started the compiler from it. Its copy is indexed with the
+  run's 43 pages, byte for byte, and BYTES IN FILE still 343997. The libraries now
+  open and read such a file up to the end of its run and copy it the same way. What
+  SINTRAN gives a program that reads PAST the run is not measured, so
+  `ndfs_file_pread` returns `NDFS_ERR_PAST_STORED_PAGES` there, and a whole-file
+  read (`ndfs_read_file`, `read_file`, `readFile`) refuses with the same error
+  (`PastStoredPagesError` in Python and TypeScript). A lane-2 row that reads past
+  page 43 of the copy settles it; until then the error stays.
 - ☐ **Image-creation-time `unreserved_pages` placeholder** — `image-creator.ts`
   and `image_creator.c` seed the master block's free-page count with a
   template constant (e.g. `1` for floppy templates) rather than computing the

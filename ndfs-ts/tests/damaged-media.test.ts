@@ -21,6 +21,7 @@ import { NdfsFileSystem } from '../src/ndfs-filesystem.js';
 import { BlockPointer } from '../src/block-pointer.js';
 import { PointerType, ImageTemplate } from '../src/types.js';
 import { NDFS_PAGE_SIZE, MASTER_BLOCK_OFFSET } from '../src/constants.js';
+import { PastStoredPagesError } from '../src/errors.js';
 
 /** A page number no image in these tests is long enough to hold. */
 const UNREADABLE = 9000;
@@ -175,7 +176,7 @@ function claimStoredSize(image: Uint8Array, name: string, stored: number): void 
 describe('entry that claims more bytes than its pointer holds', () => {
   it('read refuses instead of allocating the claimed size', () => {
     const image = makeFloppy(1);
-    // Stored value 0x7FFFFFFF = a 2 GB file, on a one-page contiguous file.
+    // Stored value 0x7FFFFFFF = a 2 GB file, on a one-byte (indexed) file.
     claimStoredSize(image, 'FILE-0', 0x7fffffff);
     const fs = new NdfsFileSystem(image);
 
@@ -185,5 +186,44 @@ describe('entry that claims more bytes than its pointer holds', () => {
   it('an honest entry still reads', () => {
     const fs = new NdfsFileSystem(makeFloppy(1));
     expect(Array.from(fs.readFile('SYSTEM/FILE-0:DATA'))).toEqual([0]);
+  });
+});
+
+// Measured on real SINTRAN III (lane 2 boot 697, 2026-12-28): COBOL-500-H00:DSEG on floppy
+// 10177H00-1S is CONTIGUOUS, 43 pages, with BYTES IN FILE 343997 (more than 43 pages hold),
+// and SINTRAN takes it: COPY-DOMAIN copies the 43 pages and keeps 343997. What SINTRAN gives
+// a program that reads past the 43 pages is not measured, so that read is refused by name.
+const LONG_BYTES = 3 * 2048 + 100; // a one-page run claiming about 3 times its size
+
+describe('contiguous file longer than its run', () => {
+  function image(stored: number): Uint8Array {
+    const fs = NdfsFileSystem.createImage({ template: ImageTemplate.Floppy360KB, directoryName: 'LONGRUN' });
+    fs.createContiguousFile('SYSTEM/LONG:DATA', 1);
+    const run = new Uint8Array(2048);
+    for (let i = 0; i < run.length; i++) run[i] = (i * 7 + 1) & 0xff;
+    fs.writeFile('SYSTEM/LONG:DATA', run);
+    const img = fs.toBuffer();
+    claimStoredSize(img, 'LONG', stored);
+    return img;
+  }
+
+  it('the file is a one-page contiguous run', () => {
+    const fs = new NdfsFileSystem(image(LONG_BYTES - 1));
+    const e = fs.getObjectEntry('LONG', 'SYSTEM', 'DATA');
+    expect(e).not.toBeNull();
+    expect(e!.filePointer.type).toBe(PointerType.Contiguous);
+    expect(e!.pagesInFile).toBe(1);
+    expect(e!.bytesInFile).toBe(LONG_BYTES);
+  });
+
+  it('reading it whole is refused by name, not as corrupt', () => {
+    const fs = new NdfsFileSystem(image(LONG_BYTES - 1));
+    expect(() => fs.readFile('SYSTEM/LONG:DATA')).toThrow(PastStoredPagesError);
+  });
+
+  it('a claim past one index block is still corrupt', () => {
+    // The guard of commit 418253b: no huge allocation from a damaged entry.
+    const fs = new NdfsFileSystem(image(512 * 2048));
+    expect(() => fs.readFile('SYSTEM/LONG:DATA')).toThrow(/Corrupt object entry/);
   });
 });

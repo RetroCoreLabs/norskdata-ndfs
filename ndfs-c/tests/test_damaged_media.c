@@ -349,7 +349,7 @@ static int test_entry_claiming_more_than_its_pointer_holds_is_refused(void)
 
     image = make_floppy(&size);
     TEST_ASSERT_NOT_NULL(image);
-    /* Stored value 0x7FFFFFFF = a 2 GB file, on a one-page contiguous file. */
+    /* Stored value 0x7FFFFFFF = a 2 GB file, on a one-byte (indexed) file. */
     TEST_ASSERT(claim_stored_size(image, size, "FILE-0", 0x7FFFFFFFu));
     TEST_ASSERT_OK(ndfs_open_buffer_copy(image, size, true, &fs));
 
@@ -383,6 +383,184 @@ static int test_honest_entry_still_reads(void)
     return 0;
 }
 
+/* ── a contiguous file whose BYTES IN FILE is longer than its run ──── */
+
+/*
+ * Measured on real SINTRAN III (lane 2 boot 697, 2026-12-28): the floppy 10177H00-1S
+ * (md5 687fb0375b19b9badbe05ef29e49be86) holds COBOL-500-H00:DSEG as a CONTIGUOUS file
+ * of 43 pages from page 22 whose BYTES IN FILE is 343997, more than the 88064 bytes 43
+ * pages hold (the floppy itself is only 154 pages, so the claimed length runs past its
+ * end). SINTRAN takes the file: COPY-DOMAIN copies it, DEFINE-STANDARD-DOMAIN and the
+ * compiler start accept it. Its copy on the pack is INDEXED with exactly 43 page
+ * pointers (the other 469 are holes), pages byte for byte the floppy's 43 pages, and
+ * BYTES IN FILE still 343997.
+ *
+ * Not measured: what SINTRAN gives a program that reads past the 43 stored pages, so
+ * the library names that read (NDFS_ERR_PAST_STORED_PAGES) instead of inventing bytes.
+ */
+
+#define LONG_RUN_PAGES 2u
+#define LONG_RUN_BYTES (3u * 4096u + 100u)   /* about 3 times the run, as 343997 is to 88064 */
+
+/* A 360KB floppy with SYSTEM/LONG:DATA, a contiguous file of LONG_RUN_PAGES pages
+ * filled with a byte pattern, whose stored BYTES IN FILE is then set to
+ * `bytes_in_file`. NULL on any failure. */
+static uint8_t *make_long_contiguous(size_t *out_size, uint32_t bytes_in_file)
+{
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_image_options_t opts;
+    uint8_t *image = NULL;
+    uint8_t run[LONG_RUN_PAGES * NDFS_PAGE_SIZE];
+    size_t i;
+
+    for (i = 0; i < sizeof run; i++) run[i] = (uint8_t)(i * 7u + 1u);
+    ndfs_image_options_init(&opts);
+    opts.template_type = NDFS_TMPL_FLOPPY_360KB;
+    strcpy(opts.directory_name, "LONGRUN");
+    if (ndfs_create_image(&fs, &opts) != NDFS_OK) return NULL;
+    if (ndfs_create_contiguous_file(fs, "SYSTEM/LONG:DATA", LONG_RUN_PAGES) != NDFS_OK ||
+        ndfs_write_file(fs, "SYSTEM/LONG:DATA", run, sizeof run) != NDFS_OK ||
+        ndfs_to_buffer(fs, &image, out_size) != NDFS_OK) {
+        ndfs_close(fs);
+        return NULL;
+    }
+    ndfs_close(fs);
+    if (!claim_stored_size(image, *out_size, "LONG", bytes_in_file - 1u)) {
+        free(image);
+        return NULL;
+    }
+    return image;
+}
+
+static int test_contiguous_longer_than_its_run_opens(void)
+{
+    size_t size = 0;
+    uint8_t *image = make_long_contiguous(&size, LONG_RUN_BYTES);
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_file_t *f = NULL;
+    ndfs_object_entry_t e;
+
+    TEST_ASSERT_NOT_NULL(image);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(image, size, true, &fs));
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "LONG:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(NDFS_PTR_CONTIGUOUS, e.file_pointer.type);
+    TEST_ASSERT_EQUAL_UINT(LONG_RUN_PAGES, e.pages_in_file);
+    TEST_ASSERT_EQUAL_UINT(LONG_RUN_BYTES, e.bytes_in_file);
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/LONG:DATA", &f));
+    TEST_ASSERT_EQUAL_UINT(LONG_RUN_BYTES, ndfs_file_size(f));
+    ndfs_file_close(f);
+    ndfs_close(fs);
+    free(image);
+    return 0;
+}
+
+static int test_contiguous_longer_than_its_run_reads_the_run(void)
+{
+    size_t size = 0;
+    uint8_t *image = make_long_contiguous(&size, LONG_RUN_BYTES);
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_file_t *f = NULL;
+    uint8_t buf[LONG_RUN_PAGES * NDFS_PAGE_SIZE];
+    size_t got = 0, i;
+
+    TEST_ASSERT_NOT_NULL(image);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(image, size, true, &fs));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/LONG:DATA", &f));
+    TEST_ASSERT_OK(ndfs_file_pread(f, 0, buf, sizeof buf, &got));
+    TEST_ASSERT_EQUAL_UINT((uint32_t)sizeof buf, (uint32_t)got);
+    for (i = 0; i < sizeof buf; i++) {
+        TEST_ASSERT_EQUAL_UINT((uint8_t)(i * 7u + 1u), buf[i]);
+    }
+    ndfs_file_close(f);
+    ndfs_close(fs);
+    free(image);
+    return 0;
+}
+
+static int test_contiguous_read_past_its_run_is_named(void)
+{
+    size_t size = 0;
+    uint8_t *image = make_long_contiguous(&size, LONG_RUN_BYTES);
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_file_t *f = NULL;
+    uint8_t buf[64];
+    uint8_t *data = NULL;
+    size_t got = 0, data_size = 0;
+
+    TEST_ASSERT_NOT_NULL(image);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(image, size, true, &fs));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/LONG:DATA", &f));
+    /* Just past the run, and a read that starts in the run and runs past it. */
+    TEST_ASSERT_EQUAL(NDFS_ERR_PAST_STORED_PAGES,
+                      ndfs_file_pread(f, LONG_RUN_PAGES * NDFS_PAGE_SIZE, buf, 1, &got));
+    TEST_ASSERT_EQUAL(NDFS_ERR_PAST_STORED_PAGES,
+                      ndfs_file_pread(f, LONG_RUN_PAGES * NDFS_PAGE_SIZE - 10u, buf, sizeof buf, &got));
+    TEST_ASSERT_EQUAL_UINT(10, (uint32_t)got);   /* the bytes in the run were read */
+    /* The whole-file read cannot be completed either. */
+    TEST_ASSERT_EQUAL(NDFS_ERR_PAST_STORED_PAGES,
+                      ndfs_read_file(fs, "SYSTEM/LONG:DATA", &data, &data_size));
+    TEST_ASSERT(data == NULL);
+    TEST_ASSERT(strcmp(ndfs_strerror(NDFS_ERR_PAST_STORED_PAGES), "Unknown error") != 0);
+    ndfs_file_close(f);
+    ndfs_close(fs);
+    free(image);
+    return 0;
+}
+
+/* The copy boot 697 shows: the run's pages, as an indexed file, with BYTES IN FILE kept. */
+static int test_contiguous_longer_than_its_run_copies_as_sintran_did(void)
+{
+    size_t size = 0;
+    uint8_t *image = make_long_contiguous(&size, LONG_RUN_BYTES);
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_file_t *src = NULL, *dst = NULL;
+    uint8_t buf[LONG_RUN_PAGES * NDFS_PAGE_SIZE];
+    uint8_t back[LONG_RUN_PAGES * NDFS_PAGE_SIZE];
+    size_t got = 0;
+    ndfs_object_entry_t e;
+
+    TEST_ASSERT_NOT_NULL(image);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(image, size, false, &fs));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/LONG:DATA", &src));
+    TEST_ASSERT_OK(ndfs_file_pread(src, 0, buf, sizeof buf, &got));
+    TEST_ASSERT_EQUAL_UINT((uint32_t)sizeof buf, (uint32_t)got);
+    TEST_ASSERT_OK(ndfs_write_file(fs, "SYSTEM/COPY:DATA", buf, sizeof buf));
+    TEST_ASSERT_OK(ndfs_file_open(fs, "SYSTEM/COPY:DATA", &dst));
+    TEST_ASSERT_OK(ndfs_file_set_size(dst, ndfs_file_size(src)));
+    TEST_ASSERT_OK(ndfs_get_object_entry(fs, "COPY:DATA", "SYSTEM", &e));
+    TEST_ASSERT_EQUAL(NDFS_PTR_INDEXED, e.file_pointer.type);
+    TEST_ASSERT_EQUAL_UINT(LONG_RUN_PAGES, e.pages_in_file);
+    TEST_ASSERT_EQUAL_UINT(LONG_RUN_BYTES, e.bytes_in_file);
+    TEST_ASSERT_OK(ndfs_file_pread(dst, 0, back, sizeof back, &got));
+    TEST_ASSERT(memcmp(back, buf, sizeof buf) == 0);
+    ndfs_file_close(dst);
+    ndfs_file_close(src);
+    ndfs_close(fs);
+    free(image);
+    return 0;
+}
+
+/* The guard of commit 418253b stays: a claim past what one index block can address
+ * (512 pages) is still refused, so a damaged entry cannot ask for a huge allocation. */
+static int test_contiguous_claim_past_one_index_block_is_refused(void)
+{
+    size_t size = 0;
+    uint8_t *image = make_long_contiguous(&size, 512u * NDFS_PAGE_SIZE + 1u);
+    ndfs_filesystem_t *fs = NULL;
+    ndfs_file_t *f = NULL;
+    uint8_t *data = NULL;
+    size_t data_size = 0;
+
+    TEST_ASSERT_NOT_NULL(image);
+    TEST_ASSERT_OK(ndfs_open_buffer_copy(image, size, true, &fs));
+    TEST_ASSERT_EQUAL(NDFS_ERR_CORRUPT, ndfs_file_open(fs, "SYSTEM/LONG:DATA", &f));
+    TEST_ASSERT_EQUAL(NDFS_ERR_CORRUPT, ndfs_read_file(fs, "SYSTEM/LONG:DATA", &data, &data_size));
+    TEST_ASSERT(data == NULL);
+    ndfs_close(fs);
+    free(image);
+    return 0;
+}
+
 void run_damaged_media_tests(void)
 {
     TEST_SUITE_BEGIN("Damaged media");
@@ -396,4 +574,9 @@ void run_damaged_media_tests(void)
     RUN_TEST(test_all_three_report_each_count_and_list_what_survived);
     RUN_TEST(test_entry_claiming_more_than_its_pointer_holds_is_refused);
     RUN_TEST(test_honest_entry_still_reads);
+    RUN_TEST(test_contiguous_longer_than_its_run_opens);
+    RUN_TEST(test_contiguous_longer_than_its_run_reads_the_run);
+    RUN_TEST(test_contiguous_read_past_its_run_is_named);
+    RUN_TEST(test_contiguous_longer_than_its_run_copies_as_sintran_did);
+    RUN_TEST(test_contiguous_claim_past_one_index_block_is_refused);
 }

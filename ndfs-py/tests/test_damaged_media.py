@@ -25,6 +25,7 @@ from ndfs.filesystem import NdfsFileSystem
 from ndfs.block_pointer import BlockPointer
 from ndfs.types import ImageTemplate, ImageCreationOptions, PointerType
 from ndfs.constants import NDFS_PAGE_SIZE, MASTER_BLOCK_OFFSET
+from ndfs.errors import PastStoredPagesError
 
 # A page number no image in these tests is long enough to hold.
 UNREADABLE = 9000
@@ -170,7 +171,7 @@ def claim_stored_size(image, name, stored):
 class TestEntryThatClaimsMoreBytesThanItsPointerHolds:
     def test_read_refuses_instead_of_allocating_the_claimed_size(self):
         image = make_floppy(1)
-        # Stored value 0x7FFFFFFF = a 2 GB file, on a one-page contiguous file.
+        # Stored value 0x7FFFFFFF = a 2 GB file, on a one-byte (indexed) file.
         claim_stored_size(image, "FILE-0", 0x7FFFFFFF)
         fs = NdfsFileSystem(image)
 
@@ -180,3 +181,40 @@ class TestEntryThatClaimsMoreBytesThanItsPointerHolds:
     def test_an_honest_entry_still_reads(self):
         fs = NdfsFileSystem(make_floppy(1))
         assert fs.read_file("SYSTEM/FILE-0:DATA") == bytes([0])
+
+
+# Measured on real SINTRAN III (lane 2 boot 697, 2026-12-28): COBOL-500-H00:DSEG on floppy
+# 10177H00-1S is CONTIGUOUS, 43 pages, with BYTES IN FILE 343997 (more than 43 pages hold),
+# and SINTRAN takes it: COPY-DOMAIN copies the 43 pages and keeps 343997. What SINTRAN gives
+# a program that reads past the 43 pages is not measured, so that read is refused by name.
+LONG_BYTES = 3 * 2048 + 100   # a one-page run claiming about 3 times its size
+
+
+class TestContiguousFileLongerThanItsRun:
+    def _image(self, stored):
+        fs = NdfsFileSystem.create_image(
+            ImageCreationOptions(template=ImageTemplate.Floppy360KB, directory_name="LONGRUN")
+        )
+        fs.create_contiguous_file("SYSTEM/LONG:DATA", 1)
+        fs.write_file("SYSTEM/LONG:DATA", bytes((i * 7 + 1) & 0xFF for i in range(2048)))
+        image = fs.to_buffer()
+        claim_stored_size(image, "LONG", stored)
+        return image
+
+    def test_the_file_is_a_one_page_contiguous_run(self):
+        fs = NdfsFileSystem(self._image(LONG_BYTES - 1))
+        e = fs.get_object_entry("LONG", "SYSTEM", "DATA")
+        assert e.file_pointer.type == PointerType.Contiguous
+        assert e.pages_in_file == 1
+        assert e.bytes_in_file == LONG_BYTES
+
+    def test_reading_it_whole_is_refused_by_name_not_as_corrupt(self):
+        fs = NdfsFileSystem(self._image(LONG_BYTES - 1))
+        with pytest.raises(PastStoredPagesError):
+            fs.read_file("SYSTEM/LONG:DATA")
+
+    def test_a_claim_past_one_index_block_is_still_corrupt(self):
+        # The guard of commit 418253b: no huge allocation from a damaged entry.
+        fs = NdfsFileSystem(self._image(512 * 2048))
+        with pytest.raises(ValueError, match="Corrupt object entry"):
+            fs.read_file("SYSTEM/LONG:DATA")

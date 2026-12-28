@@ -915,7 +915,10 @@ typedef struct ndfs_file ndfs_file_t;
  * @param out   Receives the handle; close it with ndfs_file_close().
  * @return NDFS_OK, NDFS_ERR_NOT_FOUND, NDFS_ERR_NULL_PTR, NDFS_ERR_ALLOC, or
  *         NDFS_ERR_CORRUPT when BYTES IN FILE is more than the file's pointer
- *         type can hold.
+ *         type can address (512 pages for a contiguous or indexed file). A
+ *         contiguous file may claim more bytes than its run holds, as real SINTRAN
+ *         allows (lane 2 boot 697); it opens, and ndfs_file_pread names a read past
+ *         the run.
  */
 ndfs_error_t ndfs_file_open(ndfs_filesystem_t *fs, const char *path, ndfs_file_t **out);
 
@@ -925,8 +928,11 @@ uint32_t ndfs_file_size(const ndfs_file_t *f);
 /**
  * Read up to len bytes from offset. *got receives the number read: less than
  * len at the end of the file, 0 at or past it.
- * @return NDFS_OK, NDFS_ERR_NULL_PTR, or NDFS_ERR_CORRUPT when an index or data
- *         page cannot be read.
+ * @return NDFS_OK, NDFS_ERR_NULL_PTR, NDFS_ERR_CORRUPT when an index or data
+ *         page cannot be read, or NDFS_ERR_PAST_STORED_PAGES when the read reaches
+ *         past the run of a contiguous file whose BYTES IN FILE is longer than the
+ *         run (*got then holds the bytes read before that point). What SINTRAN gives
+ *         for those bytes is not measured, so none are invented.
  */
 ndfs_error_t ndfs_file_pread(ndfs_file_t *f, uint64_t offset, void *buf, size_t len, size_t *got);
 

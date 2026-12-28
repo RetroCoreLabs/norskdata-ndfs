@@ -40,6 +40,7 @@ from ndfs.errors import (
     ObjectBlockLimitError,
     ObjectBlocksInUseError,
     QuotaError,
+    PastStoredPagesError,
 )
 from ndfs.block_pointer import BlockPointer
 from ndfs.master_block import MasterBlock
@@ -1614,11 +1615,16 @@ class NdfsFileSystem:
             return bytearray(0)
 
         # bytes_in_file comes from the image and is used as an allocation size, so a
-        # damaged or hostile entry could ask for up to 4 GB. Check it against what the
-        # pointer type can hold: contiguous = its page count, indexed = one index block
-        # (512 pages), sub-indexed = 512 index blocks of 512 pages.
+        # damaged or hostile entry could ask for up to 4 GB (the guard of commit 418253b,
+        # which stays). Check it against what the pointer type can address: indexed = one
+        # index block (512 pages), sub-indexed = 512 index blocks of 512 pages.
+        # A contiguous file is limited as an indexed one, NOT by its own page count: real
+        # SINTRAN keeps a contiguous file whose BYTES IN FILE is more than its run holds
+        # (COBOL-500-H00:DSEG on floppy 10177H00-1S, 43 pages and 343997 bytes, copied and
+        # used in lane 2 boot 697, 2026-12-28). Only its run is ever read; reading past it
+        # raises PastStoredPagesError, since what SINTRAN gives there is not measured.
         if obj.file_pointer.type == PointerType.Contiguous:
-            max_pages = obj.pages_in_file
+            max_pages = MAX_OBJECT_FILE_POINTERS
         elif obj.file_pointer.type == PointerType.Indexed:
             max_pages = MAX_OBJECT_FILE_POINTERS
         elif obj.file_pointer.type == PointerType.SubIndexed:
@@ -1629,6 +1635,12 @@ class NdfsFileSystem:
             raise ValueError(
                 f"Corrupt object entry: {obj.bytes_in_file} bytes in file does not fit "
                 f"its {obj.file_pointer.type.name} file pointer"
+            )
+        if (obj.file_pointer.type == PointerType.Contiguous
+                and obj.bytes_in_file > obj.pages_in_file * NDFS_PAGE_SIZE):
+            raise PastStoredPagesError(
+                f"{obj.bytes_in_file} bytes in file is past the {obj.pages_in_file} pages its "
+                f"contiguous run holds; what SINTRAN gives past the run is not measured"
             )
 
         result = bytearray(obj.bytes_in_file)

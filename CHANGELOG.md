@@ -2,6 +2,20 @@
 
 All notable changes to the NDFS libraries (`ndfs-c`, `ndfs-py`, `ndfs-ts`, `ndtool`).
 
+## Unreleased - 2026-12-28
+
+### Fixed - a contiguous file longer than its run is no longer corrupt (all three ports)
+
+* A contiguous file whose BYTES IN FILE is more than its pages hold was refused as corrupt.
+  Real SINTRAN keeps such files (COBOL-500-H00:DSEG on floppy 10177H00-1S: 43 pages, 343997
+  bytes; copied and used in lane 2 boot 697). Its claim is now bounded as an indexed file's is
+  (512 pages), which keeps the guard of commit 418253b against huge claims. `ndfs_file_open`
+  opens it, `ndfs_file_pread` reads its run, and a copy of the run with `ndfs_file_set_size`
+  keeps its BYTES IN FILE, as SINTRAN's copy did.
+* A read past the run is refused with the new `NDFS_ERR_PAST_STORED_PAGES` (C) /
+  `PastStoredPagesError` (Python, TypeScript), also for a whole-file read: what SINTRAN gives
+  there is not measured (open item in `docs/NDFS-VALIDATION-PLAN.md`).
+
 ## Unreleased - 2026-12-26
 
 ### Fixed - a path without a type no longer hits a file that has one (all three ports and ndtool)
